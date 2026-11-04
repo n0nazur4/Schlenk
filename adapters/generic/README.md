@@ -1,8 +1,26 @@
-# Generic / CLI-only
+# 通用 CLI-only 适配
 
-不绑定任何 IDE。流程：
+## 一分钟接入
 
-1. 产品仓 `init` 后，所有状态在 `.team/`。
-2. 开一个「Manager」对话：粘贴 `.team/MANAGER.md` 开场词。
-3. 对每个 `dispatch` 输出，再开一个「执行者」对话，cwd = 任务 worktree，prompt = `sessions/T-00x.md`。
-4. 需要近实时提醒时启动 `managerd`；仍由 Manager 会话做决定。
+```powershell
+# A) 往产品仓写入说明块
+node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host generic --repo <产品仓>
+
+# B) 部署可被宿主扫描的技能（junction → 本仓 skill/）
+node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host generic --skill
+```
+
+无全局技能目录；任意能跑 Node ≥ 20 的 Agent 直接调 CLI。
+
+## Manager / 执行者
+
+1. Manager：工作区 = 产品仓根；读 `.team/MANAGER.md`；`node .team/tools/team.mjs status` / `doctor`。
+2. 派单：`dispatch --id T-00x` → 用输出的 cwd + `.team/local/sessions/T-00x.md` 开执行会话。
+3. 可选：`node .../services/manager-daemon.mjs start --cwd <产品仓>`。
+
+## 控制面真相
+
+永远是产品仓 `.team/` + CLI；本适配只解决「怎么开会话 / 怎么找到技能」。  
+源仓：`D:/01_Projects/Active/project-team-pm`。
+
+只安装 `AGENTS.md` 块：`--host generic --repo <仓>`。

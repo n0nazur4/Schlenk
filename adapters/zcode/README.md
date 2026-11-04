@@ -1,9 +1,26 @@
-# Zcode
+# Zcode 适配
 
-最小可执行钩子：
+## 一分钟接入
 
-1. `_install.mjs --host zcode --repo <产品仓>` → 写入 `AGENTS.md` 块。
-2. 在 Zcode 中打开产品仓；Manager 会话执行 `MANAGER.md` 开场词。
-3. CLI 包装：`zcode` 终端别名 `team` → `node .team/tools/team.mjs`。
+```powershell
+# A) 往产品仓写入说明块
+node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host zcode --repo <产品仓>
 
-若 Zcode 支持「技能包」目录，可把本仓 `skill/` 整夹拷入其 skills 扫描路径（与 DSH 同构）。
+# B) 部署可被宿主扫描的技能（junction → 本仓 skill/）
+node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host zcode --skill
+```
+
+技能目录：`%USERPROFILE%\.zcode\skills\project-team`（若宿主扫描该路径）。
+
+## Manager / 执行者
+
+1. Manager：工作区 = 产品仓根；读 `.team/MANAGER.md`；`node .team/tools/team.mjs status` / `doctor`。
+2. 派单：`dispatch --id T-00x` → 用输出的 cwd + `.team/local/sessions/T-00x.md` 开执行会话。
+3. 可选：`node .../services/manager-daemon.mjs start --cwd <产品仓>`。
+
+## 控制面真相
+
+永远是产品仓 `.team/` + CLI；本适配只解决「怎么开会话 / 怎么找到技能」。  
+源仓：`D:/01_Projects/Active/project-team-pm`。
+
+多会话时每个任务独占 worktree cwd。

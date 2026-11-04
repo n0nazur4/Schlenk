@@ -1,10 +1,26 @@
-# Cursor
+# Cursor 适配
 
-| 动作 | 怎么做 |
-|---|---|
-| Manager | 新 Agent / Project 线程，工作区 = 产品仓根；粘贴 `MANAGER.md` 开场 |
-| 并行执行 | Cursor Task / 子 Agent：每个任务一个，cwd = worktree |
-| 技能 | 可将本仓 `skill/` 拷到用户 skills，或直接引用 `bin/team.mjs` |
-| 守护 | 本机终端跑 `npm run managerd -- start --cwd <repo>` |
+## 一分钟接入
 
-派两个并行任务演示：见仓库根 `README.md` §演示。
+```powershell
+# A) 往产品仓写入说明块
+node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host cursor --repo <产品仓>
+
+# B) 部署可被宿主扫描的技能（junction → 本仓 skill/）
+node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host cursor --skill
+```
+
+技能目录：`%USERPROFILE%\.cursor\skills\project-team`。也可用 Project/Task 扇出。
+
+## Manager / 执行者
+
+1. Manager：工作区 = 产品仓根；读 `.team/MANAGER.md`；`node .team/tools/team.mjs status` / `doctor`。
+2. 派单：`dispatch --id T-00x` → 用输出的 cwd + `.team/local/sessions/T-00x.md` 开执行会话。
+3. 可选：`node .../services/manager-daemon.mjs start --cwd <产品仓>`。
+
+## 控制面真相
+
+永远是产品仓 `.team/` + CLI；本适配只解决「怎么开会话 / 怎么找到技能」。  
+源仓：`D:/01_Projects/Active/project-team-pm`。
+
+Manager 用顶层 Agent；执行用 Task，cwd = worktree。

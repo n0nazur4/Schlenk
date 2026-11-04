@@ -1,8 +1,8 @@
 ## project-team-pm（Claude Code 适配）
 
-本项目使用跨工具控制面 `.team/`（project-team-pm）。
-
-- 你若是 **Manager**：读 `.team/MANAGER.md`；`node .team/tools/team.mjs status|doctor|dispatch|integrate|accept`；不写业务代码。
-- 你若是 **执行者**：只在任务 worktree；`claim` → 实现写集 → `submit`。
-- 用 Claude Code 的并行会话/子 agent 时：每个任务独立 cwd = dispatch 输出路径。
-- 全局/破坏性操作先写 `.team/DECISIONS.md`，禁止绕过 Manager 直接问用户选项。
+- 控制面：`.team/` + `node .team/tools/team.mjs`（源仓 `D:/01_Projects/Active/project-team-pm`）
+- Manager：不写业务代码；`status` / `doctor` / `dispatch` / `integrate` / `accept`
+- 执行者：任务 worktree 内 `claim` → 实现 → `submit`
+- 决策门：`.team/DECISIONS.md`
+- 安装：`node <pm>/adapters/_install.mjs --host claude-code --repo <仓> [--skill]`
+  （写入本文件；`--skill` → `~/.claude/skills/project-team`）

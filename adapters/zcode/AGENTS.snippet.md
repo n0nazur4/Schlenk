@@ -1,6 +1,7 @@
 ## project-team-pm（Zcode 适配）
 
-- 控制面：`.team/` + `node .team/tools/team.mjs`（Node ≥ 20）。
-- Manager / Worker 角色与 PROTOCOL 一致；Zcode 多会话时每个任务独占 worktree cwd。
-- 派单后把 `.team/local/sessions/T-00x.md` 作为子会话系统提示或首条消息。
-- 可选：本机跑 `manager-daemon.mjs start`，在通知板看到待 integrate / 待决项。
+- 控制面：`.team/` + `node .team/tools/team.mjs`（Node ≥ 20；源仓 `project-team-pm`）
+- Manager / Worker 同 PROTOCOL；多会话时每任务独占 worktree cwd
+- 派单后把 `.team/local/sessions/T-00x.md` 作为子会话首条消息
+- 安装：`node <pm>/adapters/_install.mjs --host zcode --repo <仓> [--skill]`
+  （`--skill` → `~/.zcode/skills/project-team`）

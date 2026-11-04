@@ -1,7 +1,26 @@
-# DSH
+# DSH 适配
 
-本适配保持与历史 `dsh/lab/skills/project-team` 兼容。
+## 一分钟接入
 
-- **源真相**现迁至 `project-team-pm/skill/`；lab 目录可改为指向本仓的 junction（可选，不强制改 lab）。
-- 技能热加载：新会话才扫描；改 SKILL 后请新开 Manager 会话。
-- 命令全集见 `skill/README.md`。
+```powershell
+# A) 往产品仓写入说明块
+node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host dsh --repo <产品仓>
+
+# B) 部署可被宿主扫描的技能（junction → 本仓 skill/）
+node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host dsh --skill
+```
+
+技能目录：`%USERPROFILE%\.dsh\skills\project-team`。`subagent` 扇出；`link --session <id>`。
+
+## Manager / 执行者
+
+1. Manager：工作区 = 产品仓根；读 `.team/MANAGER.md`；`node .team/tools/team.mjs status` / `doctor`。
+2. 派单：`dispatch --id T-00x` → 用输出的 cwd + `.team/local/sessions/T-00x.md` 开执行会话。
+3. 可选：`node .../services/manager-daemon.mjs start --cwd <产品仓>`。
+
+## 控制面真相
+
+永远是产品仓 `.team/` + CLI；本适配只解决「怎么开会话 / 怎么找到技能」。  
+源仓：`D:/01_Projects/Active/project-team-pm`。
+
+lab 历史副本勿当真相；见仓根双源策略。
