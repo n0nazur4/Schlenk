@@ -24,3 +24,20 @@ node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host codex --
 3. 派单：`dispatch` → worktree cwd + sessions 简报
 4. 决策：`.team/DECISIONS.md`；daemon 只排队
 5. 禁止把云端会话状态当唯一真相；不自动 push
+
+## 外包出站 / 入站（engagement）
+
+把任务或写集切片交给**另一个宿主**（Codex / Claude Code / Zcode / Cursor / DSH）：
+
+```powershell
+# 发包方（本仓 Manager）
+node .team/tools/team.mjs engage new --title "..." --to codex --from cursor --task T-001
+node .team/tools/team.mjs engage out --id E-001
+# 把 .team/engagements/E-001/BRIEF.md 贴给接包方；ADAPTER.md 含 --skill 安装提示
+
+# 接包方开工 / 交回后，发包方：
+node .team/tools/team.mjs engage accept --id E-001
+# 或 reject --reason "..."
+```
+
+协议与状态机：`docs/engagement.md`。演示：`node examples/demo-engage.mjs`。

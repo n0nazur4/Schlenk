@@ -84,6 +84,17 @@ node adapters/_install.mjs --host dsh --repo <产品仓>
 
 说明见 [`adapters/README.md`](adapters/README.md)。
 
+## 跨宿主外包（engagement）
+
+```bash
+node examples/demo-engage.mjs
+# 或在已 init 产品仓：
+# node .team/tools/team.mjs engage new --title "..." --to codex --from cursor --task T-001
+# node .team/tools/team.mjs engage out --id E-001 --dry-run
+```
+
+详见 `docs/engagement.md`。
+
 ## 测试
 
 ```bash

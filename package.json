@@ -15,8 +15,9 @@
   "scripts": {
     "team": "node ./bin/team.mjs",
     "managerd": "node ./services/manager-daemon.mjs",
-    "test": "node --test skill/tests/team.test.mjs services/manager-daemon.test.mjs",
-    "demo:adopt": "node ./examples/demo-adopt.mjs"
+    "test": "node --test skill/tests/*.test.mjs services/manager-daemon.test.mjs",
+    "demo:adopt": "node ./examples/demo-adopt.mjs",
+    "demo:engage": "node ./examples/demo-engage.mjs"
   },
   "files": [
     "bin",
