@@ -1,0 +1,31 @@
+{
+  "name": "project-team-pm",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Cross-tool project management control plane: .team/ protocol + CLI + Manager daemon + host adapters",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "bin": {
+    "project-team": "./bin/team.mjs",
+    "team-pm": "./bin/team.mjs",
+    "team-managerd": "./services/manager-daemon.mjs"
+  },
+  "scripts": {
+    "team": "node ./bin/team.mjs",
+    "managerd": "node ./services/manager-daemon.mjs",
+    "test": "node --test skill/tests/team.test.mjs services/manager-daemon.test.mjs",
+    "demo:adopt": "node ./examples/demo-adopt.mjs"
+  },
+  "files": [
+    "bin",
+    "skill",
+    "services",
+    "adapters",
+    "docs",
+    "examples",
+    "README.md"
+  ],
+  "license": "MIT"
+}
