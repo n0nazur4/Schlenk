@@ -43,16 +43,24 @@ node <pm>/bin/team.mjs sessions
   → `决策者` / `视觉识别` / `拼图求解` / `龙门架执行拼图` / `打分与学习`  
   写集见模板；重叠租约拒绝，不重叠可并行 claim。
 
-## 降级：sessions.json
+## 会话：sessions.json（DSH 正式降级路径）
 
-若 DSH 宿主**没有**可靠「按标题创建子会话」API：
+**探查结论：** 本机 DSH 无可靠「按标题创建子会话」API → 下列路径为默认，不是临时凑合。
 
-1. `init`/`plan`/`add` 后自动写 `.team/sessions.json`
+1. `init`/`plan`/`add`/`run` 后自动写 `.team/sessions.json`
 2. 每项含 `label` / `role` / `promptHint`
-3. DSH / skill 读取该清单，用现有能力开同名会话或提示决策者会话按清单扇出
-4. **不要求用户粘贴**会话说明
+3. 自动消费 / 导出 / 同步到 `~/.dsh/project-team-sessions/`：
 
-有原生子会话 API 时：按 `label` 创建 L1/L2/L3，仍以看板为真相。
+```bash
+node <pm>/adapters/dsh/sync-sessions.mjs export --repo .
+node <pm>/adapters/dsh/sync-sessions.mjs sync --repo .
+node <pm>/adapters/dsh/sync-sessions.mjs status --repo .
+```
+
+4. 决策者会话读 `SESSIONS.md` / `open-hints.json` 扇出；**禁止**让用户粘贴会话说明
+5. 推进可用 `team run`（claim→工作提示→submit）代替手工逐步提示
+
+若未来出现原生子会话 API：按 `label` 创建 L1/L2/L3，仍以看板为真相；`nativeApi` 标志再翻。
 
 ## 安装
 
