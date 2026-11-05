@@ -1,61 +1,44 @@
 ---
 name: project-team
-description: 跨工具项目管理控制面：三层指挥链（项目经理/能力线/执行）、看板状态机、路径租约、合入门禁。先 DSH。Use when 新建工程、开工、拆任务、租约、合入、team status、进度总览。
+description: 跨工具项目管理：三层指挥链、看板、路径租约、合入门禁。先 DSH。Use when 新建工程、开工、plan、status、租约、合入。
 ---
 
 # project-team 操作手册（Phase A）
 
-## 一句话
-
-你只当**赞助人**；左边是角色会话树；底下是 `.team/` 看板 + 租约 + 合入队列。真相在控制面，不靠聊天维持。
+你只当**赞助人**。左边是角色会话；底下是 `.team/` 状态机。真相不靠聊天。
 
 ## 角色
 
 | 层级 | 角色 | 职责 |
 |---|---|---|
-| L0 | 赞助人（你） | 目标 / 验收；只答项目经理汇总后的问题 |
-| L1 | 项目经理 | 组团队、批合入/外包、仲裁租约；**唯一**问赞助人 |
-| L2 | 能力线负责人 | 一条产品能力或阶段线的交付边界 |
-| L3 | 执行 | 租约内改代码；不问赞助人 |
+| L0 | 赞助人 | 目标 / 验收；只答决策者汇总后的问题 |
+| L1 | 决策者（项目经理） | 组团队、批合入；唯一问赞助人 |
+| L2 | 能力线 | 阶段或产品能力交付边界 |
+| L3 | 执行 | 租约内改代码 |
 
-## 初始化
+## 命令
 
 ```bash
-node <project-team-pm>/bin/team.mjs init --gate "npm test"
-# 之后产品仓内：
-node .team/tools/team.mjs status
-node .team/tools/team.mjs doctor
+node <pm>/bin/team.mjs init
+node <pm>/bin/team.mjs plan "目标描述"
+node <pm>/bin/team.mjs status
+node <pm>/bin/team.mjs status --json
+node <pm>/bin/team.mjs run
+node <pm>/bin/team.mjs lease-acquire --owner <id> --paths a,b
+node <pm>/bin/team.mjs integrate-enqueue --node <id> --gate "true"
+node <pm>/bin/team.mjs integrate-run
 ```
 
-English: `team init --gate "npm test"` · `team status --json` · `team doctor`
+English: `init` · `plan "<goal>"` · `status [--json]` · `run` (stub) · `lease-acquire` · `integrate-run`
 
-## 日常命令
+## Agent 自举
 
-| 目的 | 命令 |
-|---|---|
-| 人读进度 | `team status` |
-| ai-pet JSON | `team status --json`（契约 schemaVersion=1） |
-| 组织树 / 加卡 | `team plan --seed` · `team plan --add --title X --role L3 --parent N-00x --write "src/**"` |
-| 确认章程 | `team plan --confirm` |
-| 路径租约 | `team lease acquire --node N-00x --write "src/**"` · `renew` · `release` |
-| 合入 | `team integrate enqueue --node N-00x` → `team integrate accept` |
-| 外包 stub | `team engage schema` · `team engage new --title ... --to codex` |
-| 自检 | `team doctor` |
-| 派单执行 | `team run`（Phase A 明确 stub；完整编排见 Phase B） |
+1. 无 `.team` → `init`
+2. 有目标 → `plan` → 等赞助人把 `charter.json.confirmed` 设为 `true`
+3. 会话名对齐看板标题：决策者 / 选型 / 需求分析 / 工期排期
+4. 写文件前租约；合入走队列 + 门禁
+5. 只有决策者汇总问赞助人
 
-## 硬规矩
+## 安装
 
-1. 先租约，再改文件；写集重叠未仲裁前禁止并行写。
-2. 默认串行；仅写集不交才并行。
-3. 合入一次一个，过门禁才 accept。
-4. 只有 L1 可汇总问赞助人。
-
-## 宿主
-
-- **先做 DSH**：见 `adapters/dsh/INSTALL.md`
-- Cursor 适配本轮不做
-- ai-pet 只读 `status --json`，不写看板
-
-## 状态机（节点）
-
-`草稿 → 就绪 → 进行中 → 待合入 → 已完成 | 阻塞 | 已取消`
+见 `adapters/dsh/INSTALL.md`。Cursor 本轮不做；ai-pet 只读 `status --json`。

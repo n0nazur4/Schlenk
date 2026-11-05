@@ -2,7 +2,7 @@
   "name": "project-team-pm",
   "version": "0.2.0-phase-a",
   "private": true,
-  "description": "Cross-tool project management control plane (Phase A): nested board, path leases, integrate queue, status JSON v1",
+  "description": "Cross-tool PM control plane (Phase A): src/ board+lease+gate + team CLI",
   "type": "module",
   "engines": {
     "node": ">=20"
@@ -17,6 +17,7 @@
   },
   "files": [
     "bin",
+    "src",
     "skill",
     "adapters",
     "docs",
