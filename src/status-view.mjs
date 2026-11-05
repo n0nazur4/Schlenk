@@ -34,6 +34,12 @@ export function renderHumanStatus(snapshot, { board, teamDir } = {}) {
   } else {
     lines.push('待赞助人: （无）');
   }
+  if (snapshot.personQueue?.length) {
+    lines.push('等人队列 (personQueue):');
+    for (const p of snapshot.personQueue) {
+      lines.push(`  - [${p.kind}] ${p.id}: ${p.summary || p.title || ''}`);
+    }
+  }
   lines.push('');
 
   // 3. 领域 / 会话写集
@@ -53,7 +59,8 @@ export function renderHumanStatus(snapshot, { board, teamDir } = {}) {
   if (!snapshot.engagements.length) lines.push('（无）');
   else {
     for (const e of snapshot.engagements) {
-      lines.push(`  - ${e.id} 「${e.title}」→ ${e.host} [${e.state}] via ${e.handoffVia}`);
+      const ret = e.returnedAt ? ' · 已交回' : '';
+      lines.push(`  - ${e.id} 「${e.title}」→ ${e.host} [${e.state}] via ${e.handoffVia}${ret}`);
       if (e.writeSet?.length) lines.push(`      写集: ${e.writeSet.join('; ')}`);
     }
   }

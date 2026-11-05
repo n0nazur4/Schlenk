@@ -1,14 +1,24 @@
 /**
  * Spawn real DSH / Cursor host windows for named team sessions.
  * Used by adapters/dsh/open-sessions.mjs and team run --spawn.
+ *
+ * DSH exe discovery (no sole hardcode):
+ *   1. TEAM_DSH_EXE / DSH_EXE / DSH_NEXT_EXE env
+ *   2. well-known install candidates (if present)
+ *   3. null + diagnostic when missing
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
 
-const DSH_NEXT = 'E:\\06_Software\\DSH_NEXT\\DSH NEXT\\DSH NEXT.exe';
-const DSH_DESKTOP = 'E:\\06_Software\\dsh\\DSH Desktop\\DSH Desktop.exe';
+/** Optional known installs — last-resort candidates, not required. */
+const KNOWN_DSH_CANDIDATES = [
+  path.join('E:', '06_Software', 'DSH_NEXT', 'DSH NEXT', 'DSH NEXT.exe'),
+  path.join('E:', '06_Software', 'dsh', 'DSH Desktop', 'DSH Desktop.exe'),
+  path.join(process.env.LOCALAPPDATA || '', 'Programs', 'DSH NEXT', 'DSH NEXT.exe'),
+  path.join(process.env.LOCALAPPDATA || '', 'Programs', 'DSH Desktop', 'DSH Desktop.exe'),
+];
 
 /** Match ~/.dsh/sessions workspace folder naming. */
 export function dshWorkspaceKey(repoAbs) {
@@ -31,10 +41,54 @@ export function findCursorBin() {
   return line || 'cursor';
 }
 
+export function resolveDshCandidates() {
+  const fromEnv = [
+    process.env.TEAM_DSH_EXE,
+    process.env.DSH_EXE,
+    process.env.DSH_NEXT_EXE,
+  ].filter(Boolean);
+  const list = [...fromEnv, ...KNOWN_DSH_CANDIDATES.filter(Boolean)];
+  // de-dupe preserving order
+  const seen = new Set();
+  const out = [];
+  for (const p of list) {
+    const n = path.normalize(p);
+    if (seen.has(n.toLowerCase())) continue;
+    seen.add(n.toLowerCase());
+    out.push(n);
+  }
+  return out;
+}
+
 export function findDshApp() {
-  if (fs.existsSync(DSH_NEXT)) return { exe: DSH_NEXT, kind: 'dsh-next' };
-  if (fs.existsSync(DSH_DESKTOP)) return { exe: DSH_DESKTOP, kind: 'dsh-desktop' };
+  for (const exe of resolveDshCandidates()) {
+    if (!exe || !fs.existsSync(exe)) continue;
+    const fromEnv =
+      exe === process.env.TEAM_DSH_EXE ||
+      exe === process.env.DSH_EXE ||
+      exe === process.env.DSH_NEXT_EXE;
+    const kind = fromEnv
+      ? 'env'
+      : /DSH NEXT/i.test(exe)
+        ? 'dsh-next'
+        : /DSH Desktop/i.test(exe)
+          ? 'dsh-desktop'
+          : 'dsh';
+    return { exe, kind };
+  }
   return null;
+}
+
+export function dshAppDiagnostic() {
+  const candidates = resolveDshCandidates().map((exe) => ({
+    exe,
+    exists: fs.existsSync(exe),
+  }));
+  return {
+    found: findDshApp(),
+    candidates,
+    hint: 'Set TEAM_DSH_EXE to the DSH NEXT/Desktop .exe path if discovery fails.',
+  };
 }
 
 function writeUtf8(file, text) {
@@ -44,6 +98,7 @@ function writeUtf8(file, text) {
 
 /**
  * Materialize named session packs under repo + ~/.dsh/sessions/<ws>/project-team/
+ * Honest name: 工作包 / 物化 — not "created a native DSH child session".
  */
 export function materializeSessionPacks(repo, sessions, { promptExtra = '' } = {}) {
   const teamOpen = path.join(repo, '.team', 'dsh-open');
@@ -58,7 +113,7 @@ export function materializeSessionPacks(repo, sessions, { promptExtra = '' } = {
     const prompt = [
       `# ${title}`,
       '',
-      `> project-team session · id=${s.id} · role=${s.role || ''}`,
+      `> project-team 工作包 · id=${s.id} · role=${s.role || ''}`,
       '',
       s.promptHint || '',
       promptExtra ? `\n${promptExtra}\n` : '',
@@ -84,6 +139,7 @@ export function materializeSessionPacks(repo, sessions, { promptExtra = '' } = {
           repo,
           createdAt: new Date().toISOString(),
           source: 'project-team-pm open-sessions',
+          kind: 'work-pack',
           sessionTitlesPlugin: 'dsh-experimental-session-titles-bundle',
         },
         null,
@@ -123,6 +179,7 @@ export function materializeSessionPacks(repo, sessions, { promptExtra = '' } = {
     workspaceKey: dshWorkspaceKey(repo),
     sessionsRoot: wsRoot,
     generatedAt: new Date().toISOString(),
+    kind: 'work-pack',
     sessions: opened,
   };
   writeUtf8(path.join(slotRoot, 'open-registry.json'), JSON.stringify(registry, null, 2) + '\n');
@@ -155,7 +212,6 @@ export function spawnWtTabs(repo, packs) {
   if (!wtPath) return { ok: false, reason: 'wt_not_found', launches: [] };
 
   const launches = [];
-  // First tab: open DSH prompt pack overview
   const overview = path.join(repo, '.team', 'SESSIONS.md');
   const args = ['-w', '0', 'nt', '--title', 'project-team · sessions', '-d', repo];
   for (const p of packs) {
@@ -183,12 +239,14 @@ export function spawnWtTabs(repo, packs) {
 
 export function spawnDshApp(repo) {
   const app = findDshApp();
-  if (!app) return { ok: false, reason: 'dsh_app_not_found' };
+  if (!app) {
+    return { ok: false, reason: 'dsh_app_not_found', diagnostic: dshAppDiagnostic() };
+  }
   try {
     const launched = spawnDetached(app.exe, [], { cwd: repo });
     return { ok: true, ...launched, kind: app.kind };
   } catch (e) {
-    return { ok: false, reason: e.message };
+    return { ok: false, reason: e.message, diagnostic: dshAppDiagnostic() };
   }
 }
 
@@ -211,7 +269,6 @@ export function spawnCursorWorkspaces(packs, { limit = 4 } = {}) {
 
 /**
  * Best-effort UIAutomation: rename console/host windows whose title we control via wt --title.
- * Returns attempted actions (wt already set titles; this is a no-op success marker when packs exist).
  */
 export function uiaTitleProof(packs) {
   if (process.platform !== 'win32') return { attempted: false, reason: 'not_win32' };
@@ -260,6 +317,7 @@ export function openHosts(repo, registry, { host = 'both', spawn: doSpawn = true
     host,
     spawn: doSpawn,
     materialize: true,
+    kind: 'work-pack',
     registryPath: path.join(repo, '.team', 'opened-sessions.json'),
     launches: {},
   };
@@ -271,7 +329,6 @@ export function openHosts(repo, registry, { host = 'both', spawn: doSpawn = true
   if (host === 'dsh' || host === 'both') {
     result.launches.dshApp = spawnDshApp(repo);
     result.launches.wt = spawnWtTabs(repo, packs);
-    // give wt a moment then probe titles
     result.launches.uia = uiaTitleProof(packs);
   }
   if (host === 'cursor' || host === 'both') {
