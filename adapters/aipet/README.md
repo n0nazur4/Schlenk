@@ -7,6 +7,8 @@
   - 桌宠按 **host** 选 takeover（勿写死 cursor）
 - 出站：`team engage out --live` → 成功后 engage 记 `handoffFile`
 - 入站：`handoff.mjs in --live --repo <root>` → 已交回标记（`RETURNED.md` + `returnedAt`）→ 提示 `engage deliver/in`
+- 桌宠「已交回」：只写 `HANDOFF-RETURN-*.md` + `.team/engagements/<id>/RETURNED.md`（不写 `engagements.json`）
+- 消费：`team status --json` 调 `consumeReturnMarkers` → 盖 `returnedAt`，`personQueue` 变 `engage-returned`
 - 进度：只读 `team status --json`（`personQueue`）
 
 ```powershell
