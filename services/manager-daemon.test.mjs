@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { scanPendingDecisions, boardHints } from './manager-daemon.mjs';
+import { scanPendingDecisions, boardHints, engagementHints } from './manager-daemon.mjs';
 
 test('scanPendingDecisions: detects open blocks without 决定', () => {
   const md = `# DECISIONS
@@ -37,4 +37,17 @@ test('boardHints: maps statuses', () => {
   assert.equal(hints.length, 2);
   assert.ok(hints.some((h) => h.kind === 'integrate' && h.task === 'T-001'));
   assert.ok(hints.some((h) => h.kind === 'arbitrate' && h.task === 'T-002'));
+});
+
+test('engagementHints: out and delivered', () => {
+  const hints = engagementHints({
+    engagements: {
+      'E-001': { status: 'out', toHost: 'codex', taskId: 'T-001' },
+      'E-002': { status: 'delivered', toHost: 'zcode', taskId: 'T-002' },
+      'E-003': { status: 'accepted', taskId: 'T-003', inbound: { integrate: { ok: true } } },
+    },
+  });
+  assert.equal(hints.filter((h) => h.kind === 'engage-out').length, 1);
+  assert.equal(hints.filter((h) => h.kind === 'engage-delivered').length, 1);
+  assert.ok(!hints.some((h) => h.engagementId === 'E-003'));
 });

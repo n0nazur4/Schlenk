@@ -39,3 +39,29 @@ node .team/tools/team.mjs engage reject --id E-001 --reason "..."
 ```
 
 演示：`node examples/demo-engage.mjs`
+
+## accept → integrate
+
+`ash
+node .team/tools/team.mjs engage accept --id E-001 --integrate
+# 或 config.engage.autoIntegrate = true
+# dry-run：--dry-run --integrate（只记 intent，不合并）
+`
+
+## 出站 Launch 骨架
+
+engage out 生成：
+
+- LAUNCH.md — 宿主 checklist
+- launch.ps1 / launch.sh — 可 dry-run 打印 cwd + BRIEF（不自动弹 GUI）
+
+## Manager 唤醒 Hook
+
+managerd 在 board 出现 out/delivered 时入队，并尝试：
+
+- .team/hooks/manager-wake.ps1|.sh|.cmd，或
+- config.hooks.managerWake 命令
+
+环境变量 TEAM_WAKE_PAYLOAD = JSON。未配置则写 local/wake-last.json 记录 
+o-hook-configured。**从不自动做 LLM 决策。**
+

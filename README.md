@@ -87,7 +87,7 @@ node adapters/_install.mjs --host dsh --repo <产品仓>
 ## 跨宿主外包（engagement）
 
 ```bash
-node examples/demo-engage.mjs
+node examples/demo-engage.mjs   # new→out→start→deliver→accept --integrate + managerd
 # 或在已 init 产品仓：
 # node .team/tools/team.mjs engage new --title "..." --to codex --from cursor --task T-001
 # node .team/tools/team.mjs engage out --id E-001 --dry-run
@@ -109,3 +109,16 @@ npm test
 ## 许可
 
 MIT
+
+## 挂远端（默认不 push）
+
+本仓默认仅本地 commit。需要远端时：
+
+`ash
+cd D:/01_Projects/Active/project-team-pm
+git remote add origin <your-git-url>
+git push -u origin main   # 仅在你明确要求时执行
+`
+
+ai-pet / 产品仓同样：控制面协议规定不自动 push。
+

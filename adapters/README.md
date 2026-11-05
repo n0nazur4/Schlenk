@@ -36,7 +36,7 @@ node .team/tools/team.mjs engage out --id E-001
 # 把 .team/engagements/E-001/BRIEF.md 贴给接包方；ADAPTER.md 含 --skill 安装提示
 
 # 接包方开工 / 交回后，发包方：
-node .team/tools/team.mjs engage accept --id E-001
+node .team/tools/team.mjs engage accept --id E-001 --integrate
 # 或 reject --reason "..."
 ```
 

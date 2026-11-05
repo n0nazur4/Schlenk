@@ -23,6 +23,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { spawnSync } from 'node:child_process';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -133,6 +134,68 @@ function boardHints(board) {
   return hints;
 }
 
+
+function engagementHints(board) {
+  const hints = [];
+  const engs = board?.engagements || {};
+  for (const [id, e] of Object.entries(engs)) {
+    if (e.status === 'out') {
+      hints.push({ kind: 'engage-out', task: e.taskId || id, engagementId: id, text: `${id} out → 等 ${e.toHost} start / 读 LAUNCH.md` });
+    }
+    if (e.status === 'delivered') {
+      hints.push({ kind: 'engage-delivered', task: e.taskId || id, engagementId: id, text: `${id} delivered → Manager accept [--integrate]` });
+    }
+    if (e.status === 'accepted' && e.taskId && !(e.inbound?.integrate?.ok)) {
+      hints.push({ kind: 'engage-integrate', task: e.taskId, engagementId: id, text: `${id} accepted → integrate ${e.taskId}` });
+    }
+  }
+  return hints;
+}
+
+function loadWakeHook(repo) {
+  const cfgPath = path.join(repo, '.team', 'config.json');
+  let cfg = {};
+  try { cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')); } catch { /* */ }
+  const fromCfg = cfg.hooks?.managerWake || cfg.managerWakeCommand || null;
+  const scriptCandidates = [
+    path.join(repo, '.team', 'hooks', 'manager-wake.ps1'),
+    path.join(repo, '.team', 'hooks', 'manager-wake.sh'),
+    path.join(repo, '.team', 'hooks', 'manager-wake.cmd'),
+  ];
+  const script = scriptCandidates.find((f) => fs.existsSync(f)) || null;
+  return { command: fromCfg, script };
+}
+
+function runWakeHook(repo, payload) {
+  const hook = loadWakeHook(repo);
+  const metaPath = path.join(repo, '.team', 'local', 'wake-last.json');
+  ensureDir(path.dirname(metaPath));
+  const record = { at: new Date().toISOString(), payload, hook, ran: false, result: null };
+  if (!hook.command && !hook.script) {
+    record.result = 'no-hook-configured';
+    writeJson(metaPath, record);
+    return record;
+  }
+  try {
+    let r;
+    const env = { ...process.env, TEAM_WAKE_PAYLOAD: JSON.stringify(payload) };
+    if (hook.command) {
+      r = spawnSync(hook.command, { shell: true, cwd: repo, encoding: 'utf8', env, windowsHide: true });
+    } else if (hook.script.endsWith('.ps1')) {
+      r = spawnSync('pwsh', ['-NoProfile', '-File', hook.script], { cwd: repo, encoding: 'utf8', env, windowsHide: true });
+    } else {
+      r = spawnSync(hook.script, { shell: true, cwd: repo, encoding: 'utf8', env, windowsHide: true });
+    }
+    record.ran = true;
+    record.result = { status: r.status, stdout: (r.stdout || '').slice(0, 500), stderr: (r.stderr || '').slice(0, 500) };
+  } catch (e) {
+    record.ran = true;
+    record.result = { error: e.message };
+  }
+  writeJson(metaPath, record);
+  return record;
+}
+
 function loadQueue(p) {
   ensureDir(p.queueDir);
   return fs.readdirSync(p.queueDir)
@@ -188,6 +251,9 @@ function renderNotify(p, snapshot) {
   lines.push('', '## Board 提示', '');
   if (!snapshot.hints.length) lines.push('_无_');
   else for (const h of snapshot.hints) lines.push(`- \`${h.kind}\` ${h.text}`);
+  lines.push('', '## Wake hook', '');
+  if (snapshot.wake) lines.push(`- ran=${snapshot.wake.ran} result=${JSON.stringify(snapshot.wake.result)}`);
+  else lines.push('_no wake this scan (configure .team/hooks/manager-wake.* or config.hooks.managerWake)_');
   lines.push('', '## 下一步（Manager 会话）', '');
   lines.push('1. 读 `.team/DECISIONS.md` 与本通知板');
   lines.push('2. `node .team/tools/team.mjs status` / `doctor`');
@@ -200,7 +266,7 @@ function scanOnce(p, state) {
   const decisionsText = fs.existsSync(p.decisions) ? fs.readFileSync(p.decisions, 'utf8') : '';
   const board = readJson(p.board, { tasks: {} });
   const pendingDecisions = scanPendingDecisions(decisionsText);
-  const hints = boardHints(board);
+  const hints = [...boardHints(board), ...engagementHints(board)];
 
   const fingerprints = {
     decisions: hashFile(p.decisions),
@@ -228,12 +294,18 @@ function scanOnce(p, state) {
   }
 
   const queue = loadQueue(p);
+  const engageHints = hints.filter((h) => String(h.kind || '').startsWith('engage-'));
+  let wake = null;
+  if (engageHints.length && changed.includes('board.json')) {
+    wake = runWakeHook(p.repo, { type: 'engagement', hints: engageHints });
+  }
   const snapshot = {
     scannedAt: new Date().toISOString(),
     changed,
     fingerprints,
     pendingDecisions,
     hints,
+    wake,
     queue: queue.filter((q) => q.status !== 'done'),
   };
   renderNotify(p, snapshot);
@@ -399,6 +471,8 @@ export {
   parseArgs,
   scanPendingDecisions,
   boardHints,
+  engagementHints,
+  runWakeHook,
   resolveRepo,
   paths,
   enqueue,
