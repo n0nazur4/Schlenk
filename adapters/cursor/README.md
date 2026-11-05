@@ -1,16 +1,19 @@
-# Cursor 适配
+# Cursor 适配（薄 · Phase E）
+
+自举 `init` / `plan` / `status` / `run`，**不要求 IDE 深集成**。  
+入口：`INSTALL.md` · `SKILL.md` · `install-cursor.ps1`
 
 ## 安装
 
 ```powershell
+powershell -ExecutionPolicy Bypass -File D:\01_Projects\Active\project-team-pm\adapters\cursor\install-cursor.ps1
+
+# 或：
 # A) 写入产品仓 AGENTS.md 块
 node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host cursor --repo <产品仓>
 
 # B) 技能 junction → %USERPROFILE%\.cursor\skills\project-team
 node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host cursor --skill
-
-# 两者一起
-node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host cursor --repo <产品仓> --skill
 ```
 
 ## 分会话材料（本目录）

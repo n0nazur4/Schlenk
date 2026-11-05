@@ -1,31 +1,33 @@
 {
   "name": "project-team-pm",
-  "version": "0.1.0",
+  "version": "0.3.1-phase-f",
   "private": true,
-  "description": "Cross-tool project management control plane: .team/ protocol + CLI + Manager daemon + host adapters",
+  "description": "Cross-tool PM control plane — Phase F real session open / spawn",
   "type": "module",
   "engines": {
     "node": ">=20"
   },
   "bin": {
     "project-team": "./bin/team.mjs",
-    "team-pm": "./bin/team.mjs",
-    "team-managerd": "./services/manager-daemon.mjs"
+    "team-pm": "./bin/team.mjs"
   },
   "scripts": {
     "team": "node ./bin/team.mjs",
-    "managerd": "node ./services/manager-daemon.mjs",
-    "test": "node --test skill/tests/*.test.mjs services/manager-daemon.test.mjs",
-    "demo:adopt": "node ./examples/demo-adopt.mjs",
-    "demo:engage": "node ./examples/demo-engage.mjs"
+    "test": "node --test skill/tests/*.test.mjs",
+    "smoke": "powershell -ExecutionPolicy Bypass -File ./scripts/smoke-fixture.ps1",
+    "smoke:pintu": "powershell -ExecutionPolicy Bypass -File ./scripts/smoke-pintu.ps1",
+    "install:dsh": "powershell -ExecutionPolicy Bypass -File ./adapters/dsh/install-dsh.ps1",
+    "smoke:engage": "powershell -ExecutionPolicy Bypass -File ./scripts/smoke-engage.ps1",
+    "smoke:run": "powershell -ExecutionPolicy Bypass -File ./scripts/smoke-run.ps1",
+    "smoke:parallel": "powershell -ExecutionPolicy Bypass -File ./scripts/smoke-parallel.ps1"
   },
   "files": [
     "bin",
+    "src",
     "skill",
-    "services",
     "adapters",
+    "scripts",
     "docs",
-    "examples",
     "README.md"
   ],
   "license": "MIT"
