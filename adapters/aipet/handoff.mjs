@@ -8,9 +8,12 @@
  *   2. Append absolute path to ~/.handoff/latest.txt
  * Pet UI reads handoff.latest() → transfer picker / takeover prompt.
  *
+ * Meta (weekend checklist): HANDOFF embeds <!-- ai-pet-handoff:{host,engageId,briefPath,takeover} -->
+ * so the pet can pick takeover by host (no hard-coded cursor).
+ *
  * Usage:
  *   node adapters/aipet/handoff.mjs out --brief <path> --host <tool> --id E-001 [--dry-run|--live]
- *   node adapters/aipet/handoff.mjs in  --id E-001 [--dry-run|--live]
+ *   node adapters/aipet/handoff.mjs in  --id E-001 [--repo <root>] [--dry-run|--live]
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -52,23 +55,60 @@ function sanitize(name) {
     .slice(0, 60);
 }
 
-/** Build HANDOFF md compatible with ai-pet goalOf / workspaceOf */
+/** One-line takeover hint matching ai-pet handoff.js skillCall conventions. */
+export function takeoverLine(host, label) {
+  const h = String(host || 'generic').toLowerCase();
+  const tag = sanitize(label || 'task');
+  if (h === 'cursor' || h === 'gemini') return `用 takeover 技能 ${tag}`;
+  if (h === 'codex' || h === 'zcode') return `$takeover ${tag}`;
+  if (h === 'claude' || h === 'deepseek' || h === 'dsh' || h === 'workbuddy') return `/takeover ${tag}`;
+  return `接手交接 ${tag}（host=${h}）`;
+}
+
+function guessRepoFromBrief(briefPath) {
+  const abs = path.resolve(briefPath);
+  const parts = abs.split(path.sep);
+  const idx = parts.lastIndexOf('.team');
+  if (idx > 0) return parts.slice(0, idx).join(path.sep);
+  return null;
+}
+
+/** Build HANDOFF md compatible with ai-pet goalOf / workspaceOf + host meta */
 function writeLiveHandoff({ briefPath, id, host, repoRoot }) {
   ensureHandoffDirs();
   const brief = fs.readFileSync(briefPath, 'utf8');
   const title = sanitize(id || path.basename(path.dirname(briefPath)));
   const root = repoRoot && path.isAbsolute(repoRoot) ? repoRoot : null;
-  const marker = root ? `<!-- ai-pet-project:${JSON.stringify({ root })} -->\n` : '';
+  const briefAbs = path.resolve(briefPath);
+  const takeover = takeoverLine(host, id || title);
+  const meta = {
+    host: host || 'generic',
+    engageId: id || '',
+    briefPath: briefAbs.replace(/\\/g, '/'),
+    takeover,
+  };
+  const projectMarker = root ? `<!-- ai-pet-project:${JSON.stringify({ root })} -->\n` : '';
+  const handoffMarker = `<!-- ai-pet-handoff:${JSON.stringify(meta)} -->\n`;
   const body = [
     `# HANDOFF — ${title}`,
-    marker.trimEnd(),
+    projectMarker.trimEnd(),
+    handoffMarker.trimEnd(),
     '',
-    `> project-team-pm engage handoff · host=${host} · id=${id}`,
+    `> project-team-pm engage handoff · host=${meta.host} · id=${meta.engageId}`,
+    '',
+    '## Takeover',
+    '',
+    '```',
+    takeover,
+    '```',
+    '',
+    `BRIEF: \`${meta.briefPath}\``,
     '',
     brief,
     '',
     '## 回传',
     '完成后通知发包方执行：`team engage deliver` → `team engage in`',
+    '或跑：`node adapters/aipet/handoff.mjs in --id ' + (id || 'E-xxx') + ' --live --repo <发包仓>`',
     '',
   ]
     .filter((line, i, arr) => !(line === '' && arr[i - 1] === ''))
@@ -77,37 +117,80 @@ function writeLiveHandoff({ briefPath, id, host, repoRoot }) {
   const target = path.join(CACHE, `HANDOFF-${title}.md`);
   fs.writeFileSync(target, body.replace(/\n{3,}/g, '\n\n'), 'utf8');
   fs.appendFileSync(LATEST, `${target}\n`, 'utf8');
-  return { handoffFile: target, latestPath: LATEST };
+  return { handoffFile: target, latestPath: LATEST, meta, takeover };
 }
 
-function writeLiveReturn({ id }) {
+/**
+ * Return IPC + optional repo-side RETURNED.md so engage deliver/in has a clear marker.
+ */
+function writeLiveReturn({ id, repoRoot }) {
   ensureHandoffDirs();
-  const target = path.join(CACHE, `HANDOFF-RETURN-${sanitize(id)}.md`);
+  const sid = sanitize(id);
+  const target = path.join(CACHE, `HANDOFF-RETURN-${sid}.md`);
+  const next = [
+    `team engage deliver --id ${id}`,
+    `team engage in --id ${id}`,
+  ];
   const body = [
     `# HANDOFF — return ${id}`,
     '',
-    `> project-team-pm engage return · id=${id}`,
+    `<!-- ai-pet-handoff:${JSON.stringify({ host: '', engageId: id, kind: 'return', returned: true })} -->`,
     '',
-    '外包切片已回传。发包方请执行：',
+    `> project-team-pm engage return · id=${id} · **已交回**`,
+    '',
+    '外包切片已交回。发包方请执行（同一控制面仓）：',
     '',
     '```',
-    `team engage deliver --id ${id}`,
-    `team engage in --id ${id}`,
+    ...next,
     '```',
     '',
   ].join('\n');
   fs.writeFileSync(target, body, 'utf8');
   fs.appendFileSync(LATEST, `${target}\n`, 'utf8');
-  return { handoffFile: target, latestPath: LATEST };
+
+  let returnedMarker = null;
+  if (repoRoot && id) {
+    const dir = path.join(repoRoot, '.team', 'engagements', sid);
+    fs.mkdirSync(dir, { recursive: true });
+    returnedMarker = path.join(dir, 'RETURNED.md');
+    fs.writeFileSync(
+      returnedMarker,
+      [
+        `# 已交回 · ${id}`,
+        '',
+        `at: ${new Date().toISOString()}`,
+        '',
+        '下一步：',
+        '',
+        '```',
+        ...next,
+        '```',
+        '',
+      ].join('\n'),
+      'utf8',
+    );
+  }
+  return {
+    handoffFile: target,
+    latestPath: LATEST,
+    returnedMarker,
+    nextSteps: next,
+    note: '已交回标记已写入；请发包方 team engage deliver / in',
+  };
 }
 
-function guessRepoFromBrief(briefPath) {
-  // .../repo/.team/engagements/E-001/BRIEF.md → repo
-  const abs = path.resolve(briefPath);
-  const parts = abs.split(path.sep);
-  const idx = parts.lastIndexOf('.team');
-  if (idx > 0) return parts.slice(0, idx).join(path.sep);
-  return null;
+function stampEngageReturned(repoRoot, id) {
+  if (!repoRoot || !id) return null;
+  const p = path.join(repoRoot, '.team', 'engagements.json');
+  if (!fs.existsSync(p)) return null;
+  const data = JSON.parse(fs.readFileSync(p, 'utf8'));
+  const e = (data.items || []).find((x) => x.id === id);
+  if (!e) return null;
+  e.returnedAt = new Date().toISOString();
+  e.history = e.history || [];
+  e.history.push({ at: e.returnedAt, state: e.state, note: 'handoff return marker (已交回)' });
+  fs.writeFileSync(p, JSON.stringify(data, null, 2) + '\n', 'utf8');
+  return e;
 }
 
 function main() {
@@ -137,11 +220,14 @@ function main() {
       engageId: id,
       host,
       briefPath: path.resolve(brief),
+      takeover: liveResult?.takeover || takeoverLine(host, id),
       handoffVia: 'ai-pet',
       ipc: live
         ? {
             kind: 'handoff.latest.txt',
-            ...liveResult,
+            handoffFile: liveResult.handoffFile,
+            latestPath: liveResult.latestPath,
+            meta: liveResult.meta,
             note: 'Wrote HANDOFF + appended ~/.handoff/latest.txt (ai-pet handoff.latest contract)',
           }
         : null,
@@ -156,10 +242,13 @@ function main() {
 
   if (cmd === 'in') {
     const id = argVal(args, '--id');
+    const repoRoot = argVal(args, '--repo') || '';
     const pet = petProcessHint();
     let liveResult = null;
+    let engage = null;
     if (live) {
-      liveResult = writeLiveReturn({ id });
+      liveResult = writeLiveReturn({ id, repoRoot: repoRoot || null });
+      engage = stampEngageReturned(repoRoot || null, id);
     }
     const payload = {
       action: 'handoff.in',
@@ -167,17 +256,24 @@ function main() {
       live: live,
       engageId: id,
       handoffVia: 'ai-pet',
+      returned: true,
+      engage: engage
+        ? { id: engage.id, state: engage.state, returnedAt: engage.returnedAt }
+        : null,
+      nextSteps: liveResult?.nextSteps || [`team engage deliver --id ${id}`, `team engage in --id ${id}`],
       ipc: live
         ? {
             kind: 'handoff.latest.txt',
-            ...liveResult,
-            note: 'Return marker appended to ~/.handoff/latest.txt',
+            handoffFile: liveResult.handoffFile,
+            latestPath: liveResult.latestPath,
+            returnedMarker: liveResult.returnedMarker,
+            note: liveResult.note,
           }
         : null,
       pet,
       note: dry
         ? 'DRY-RUN: would notify via latest.txt for team engage deliver/in'
-        : 'LIVE: return marker written; run team engage deliver/in on sponsor side',
+        : 'LIVE: 已交回标记已写；发包方跑 team engage deliver → team engage in',
     };
     console.log(JSON.stringify(payload, null, 2));
     return;
@@ -185,9 +281,11 @@ function main() {
 
   console.log(`ai-pet handoff
   out --brief <BRIEF.md> --host <tool> --id E-xxx [--dry-run|--live]
-  in  --id E-xxx [--dry-run|--live]
+  in  --id E-xxx [--repo <root>] [--dry-run|--live]
 Progress shell must only read: team status --json
 Live IPC: ~/.handoff/latest.txt (same as ai-pet/src/main/handoff.js)
+Out meta: host + engageId + briefPath + takeover one-liner
+In: 已交回 marker → team engage deliver / in
 `);
   process.exitCode = cmd ? 1 : 0;
 }

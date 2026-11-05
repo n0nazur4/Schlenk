@@ -1,10 +1,19 @@
 # project-team
 
-> 多会话项目管理系统：一个管理层会话拆任务、开子会话；每个任务独占 git worktree 与写入域；交接走公告栏，冲突走仲裁，集成过门禁；需求变更只重排受影响任务。
+> 跨工具控制面：Ticket Router 主路径；board 为组织/租约底盘；外包走 engage + ai-pet 转接。
 
 **控制面独立仓：** `D:/01_Projects/Active/project-team-pm`（本目录即该仓的 `skill/`）。  
-跨工具适配、Manager 守护见仓根 `README.md` / `adapters/` / `services/`。  
-历史副本：`dsh/lab/skills/project-team`（可改为 junction 指向此处）。
+跨工具适配、Manager 守护见仓根 `README.md` / `adapters/` / `services/`。
+
+## 主路径与外包纪律（必读）
+
+1. **对外主推 Ticket**：`ticket create → assign → report → ask-sponsor`；board `claim/submit` 保留但不双主。
+2. **开窗诚实命名**：`sessions open` = **工作包/物化**，不承诺「已创建 DSH 子会话」。
+3. **外包协调**：
+   - 派工：`engage out --live`（HANDOFF 带 host / engageId / BRIEF / takeover）
+   - 交回：`handoff in --live --repo .` 或 `engage returned` → 再 `deliver` / `in`
+   - 要赞助人拍板时：**Router 汇总后** `ticket ask-sponsor`；接包方与 L3 **禁止直聊赞助人**
+4. **桌宠边界**：只转接 IPC + 读 `status --json`；不写看板、不做第二套 PM。
 
 ## 为什么是"技能 + 项目内 CLI"
 

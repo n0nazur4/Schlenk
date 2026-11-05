@@ -4,6 +4,7 @@ import path from 'node:path';
 import { loadBoard } from './board.mjs';
 import { loadLeases, pruneExpired } from './lease.mjs';
 import { loadQueue } from './gate.mjs';
+import { buildTicketPersonQueue } from './router.mjs';
 
 /** Board may use draft|pending_integrate; JSON contract is ready|in_progress|blocked|done|cancelled */
 function mapOrgState(state) {
@@ -17,6 +18,31 @@ export function loadEngagements(teamDir) {
   const p = path.join(teamDir, 'engagements.json');
   if (!fs.existsSync(p)) return { version: 1, items: [] };
   return JSON.parse(fs.readFileSync(p, 'utf8'));
+}
+
+function buildEngagePersonQueue(engagements) {
+  const items = [];
+  for (const e of engagements.items || []) {
+    if (!['out', 'in_progress', 'delivered'].includes(e.state)) continue;
+    const returned = !!e.returnedAt;
+    items.push({
+      kind: returned ? 'engage-returned' : `engage-${e.state}`,
+      id: e.id,
+      engageId: e.id,
+      title: e.title,
+      summary: returned
+        ? `${e.title} · 已交回，待 deliver/in`
+        : e.state === 'delivered'
+          ? `${e.title} · 待验收合入`
+          : `${e.title} · 外包中 → ${e.host || '?'}`,
+      host: e.host || '',
+      source: 'engage',
+      status: e.state,
+      returnedAt: e.returnedAt || null,
+      waitingOn: returned || e.state === 'delivered' ? 'sponsor-in' : 'vendor',
+    });
+  }
+  return items;
 }
 
 export function buildStatusJson(repoRoot, teamDir) {
@@ -38,6 +64,20 @@ export function buildStatusJson(repoRoot, teamDir) {
       summary: n.blocker || 'blocked',
       from: n.title,
     }));
+
+  const personQueue = [
+    ...buildTicketPersonQueue(teamDir),
+    ...buildEngagePersonQueue(engagements),
+    ...needsSponsor.map((s) => ({
+      kind: 'board-sponsor',
+      id: s.id,
+      summary: s.summary,
+      from: s.from,
+      source: 'board',
+      waitingOn: 'sponsor',
+    })),
+  ];
+
   return {
     schemaVersion: 1,
     generatedAt: new Date().toISOString(),
@@ -71,7 +111,12 @@ export function buildStatusJson(repoRoot, teamDir) {
       writeSet: e.writeSet || [],
       state: e.state,
       handoffVia: e.handoffVia || 'ai-pet',
+      briefPath: e.briefPath || null,
+      handoffFile: e.handoffFile || null,
+      returnedAt: e.returnedAt || null,
     })),
     needsSponsor,
+    /** 等人 / 外包中 — ticket + engage 合一摘要（桌宠只读） */
+    personQueue,
   };
 }

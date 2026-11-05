@@ -119,7 +119,29 @@ export function engageOut(teamDir, id, { host, writeSet, briefDir } = {}) {
   ].join('\n');
   fs.writeFileSync(briefPath, brief, 'utf8');
   e.briefPath = briefPath.replace(/\\/g, '/');
+  e.returnedAt = null;
+  e.handoffFile = null;
   transit(e, 'out', 'brief written');
+  saveEngagements(teamDir, data);
+  return e;
+}
+
+/** After live HANDOFF succeeds: stamp file path so engage state matches IPC. */
+export function engageStampHandoff(teamDir, id, { handoffFile, note = 'live handoff ok' } = {}) {
+  const { data, e } = getEngage(teamDir, id);
+  if (handoffFile) e.handoffFile = String(handoffFile).replace(/\\/g, '/');
+  e.history = e.history || [];
+  e.history.push({ at: new Date().toISOString(), state: e.state, note });
+  saveEngagements(teamDir, data);
+  return e;
+}
+
+/** Mark vendor returned (does not deliver); unlocks clear next-step for deliver/in. */
+export function engageMarkReturned(teamDir, id, { note = '已交回' } = {}) {
+  const { data, e } = getEngage(teamDir, id);
+  e.returnedAt = new Date().toISOString();
+  e.history = e.history || [];
+  e.history.push({ at: e.returnedAt, state: e.state, note });
   saveEngagements(teamDir, data);
   return e;
 }

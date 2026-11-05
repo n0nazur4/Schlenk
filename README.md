@@ -22,14 +22,19 @@ npm run install:dsh          # DSH skill junction
 powershell -File adapters/cursor/install-cursor.ps1
 ```
 
-## Phase F：真开 / 命名会话
+## 主路径
 
-DSH **没有**「按标题创建子会话」CLI。替代路径：物化命名包 + 拉起宿主窗口。
+**Ticket Router 为主**（`team ticket …` / `ask-sponsor`）；board 为组织与租约底盘。外包走 `engage` + ai-pet 文件 IPC。
+
+## Phase F：工作包 / 物化（非「真子会话」）
+
+DSH **没有**「按标题创建子会话」CLI。`sessions open` = 物化工作包 + 尽量拉宿主窗口。
 
 ```powershell
-node bin/team.mjs sessions open --host both          # 写 packs + 拉 DSH/WT/Cursor
+node bin/team.mjs sessions open --host both          # 物化 packs + 拉 DSH/WT/Cursor
 node bin/team.mjs sessions open --dry-run            # 只物化
-node bin/team.mjs run --once --spawn --host dsh      # claim 后按节点真开窗
+node bin/team.mjs run --once --spawn --host dsh      # claim 后按节点开窗
+# DSH 路径：$env:TEAM_DSH_EXE = 'C:\path\to\DSH NEXT.exe'
 # 测试 / CI：$env:TEAM_OPEN_DRY=1
 ```
 

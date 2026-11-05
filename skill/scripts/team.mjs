@@ -18,6 +18,8 @@ import {
   engageDeliver,
   engageAccept,
   engageReject,
+  engageStampHandoff,
+  engageMarkReturned,
   listEngages,
   getEngage,
 } from '../../src/engage-schema.mjs';
@@ -26,6 +28,14 @@ import { getTemplate, applyTakeoverTemplate, listTemplates } from '../../src/tak
 import { runLoop } from '../../src/run-loop.mjs';
 import { planParallel, arrangeParallel } from '../../src/parallel.mjs';
 import { openSessions } from '../../adapters/dsh/open-sessions.mjs';
+import {
+  createTicket,
+  listTickets,
+  assignTicket,
+  reportTicket,
+  askSponsor,
+  REPORT_KINDS,
+} from '../../src/router.mjs';
 import { spawnSync } from 'node:child_process';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -72,11 +82,71 @@ function usage() {
   integrate-run
   sessions             # rewrite .team/sessions.json from board
   sessions open [--host dsh|cursor|both] [--dry-run] [--spawn] [--ids a,b]
-                           # materialize named packs + truly open host windows
+                           # 物化工作包 + 拉宿主窗口（非「已建 DSH 子会话」）
   add --id <id> --title <t> --role L2_workstream|L3_executor --parent <id> [--write a,b]
-  engage new|out|deliver|in|list|start
+  engage new|out|deliver|in|list|start|returned
+  ticket create|list|assign|report|ask-sponsor
   parallel plan|arrange [--base dir] [--no-worktree] [--nodes a,b]
 `);
+}
+
+function cmdTicket(repo, args) {
+  const td = teamDir(repo);
+  if (!fs.existsSync(td)) {
+    console.error('no .team — run team init');
+    process.exitCode = 2;
+    return;
+  }
+  const sub = args[0];
+  if (sub === 'create') {
+    const ticket = createTicket(td, {
+      title: argVal(args, '--title'),
+      id: argVal(args, '--id') || undefined,
+      nodeId: argVal(args, '--node') || undefined,
+      goal: argVal(args, '--goal') || '',
+      mandate: argVal(args, '--mandate') || undefined,
+    });
+    console.log(JSON.stringify(ticket, null, 2));
+    return;
+  }
+  if (sub === 'list') {
+    const status = argVal(args, '--status') || undefined;
+    console.log(JSON.stringify(listTickets(td, { status }), null, 2));
+    return;
+  }
+  if (sub === 'assign') {
+    const ticket = assignTicket(td, {
+      ticketId: argVal(args, '--id'),
+      workerId: argVal(args, '--worker'),
+      sessionLabel: argVal(args, '--session') || undefined,
+    });
+    console.log(JSON.stringify(ticket, null, 2));
+    return;
+  }
+  if (sub === 'report') {
+    const result = reportTicket(td, {
+      ticketId: argVal(args, '--id'),
+      kind: argVal(args, '--kind'),
+      summary: argVal(args, '--summary') || '',
+      attention: argVal(args, '--attention') || null,
+    });
+    console.log(JSON.stringify(result, null, 2));
+    return;
+  }
+  if (sub === 'ask-sponsor') {
+    const peek = args.includes('--peek');
+    const result = askSponsor(td, { flush: !peek, peek });
+    if (args.includes('--json')) {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      console.log(result.message);
+      if (result.count) console.log(JSON.stringify({ count: result.count, action: result.action }, null, 2));
+    }
+    return;
+  }
+  console.error(`usage: team ticket create|list|assign|report|ask-sponsor
+  report --kind ${REPORT_KINDS.join('|')} [--attention "..."]`);
+  process.exitCode = 1;
 }
 
 function cmdParallel(repo, args) {
@@ -201,10 +271,10 @@ function cmdEngage(repo, args) {
 
   if (sub === 'out') {
     const id = argVal(rest, '--id') || rest.find((a) => /^E-/.test(a));
-    if (!id) { console.error('usage: team engage out --id E-001 [--host x] [--write a,b]'); process.exitCode = 1; return; }
+    if (!id) { console.error('usage: team engage out --id E-001 [--host x] [--write a,b] [--live]'); process.exitCode = 1; return; }
     const host = argVal(rest, '--host') || undefined;
     const writeSet = (argVal(rest, '--write') || argVal(rest, '--write-set') || '').split(',').filter(Boolean);
-    const e = engageOut(td, id, { host, writeSet: writeSet.length ? writeSet : undefined });
+    let e = engageOut(td, id, { host, writeSet: writeSet.length ? writeSet : undefined });
     // lease to vendor side (engage:host)
     if (e.writeSet?.length) {
       try {
@@ -214,8 +284,34 @@ function cmdEngage(repo, args) {
         console.error('警告: 写集租约冲突，仍已 out；请仲裁后继续');
       }
     }
-    const hookOut = aipetHandoffOut(repo, e, { live: rest.includes('--live') });
-    console.log(JSON.stringify({ engage: e, aipetHandoff: hookOut ? JSON.parse(hookOut) : null }, null, 2));
+    const live = rest.includes('--live');
+    const hookRaw = aipetHandoffOut(repo, e, { live });
+    let aipetHandoff = null;
+    try {
+      aipetHandoff = hookRaw ? JSON.parse(hookRaw) : null;
+    } catch {
+      aipetHandoff = { parseError: true, raw: hookRaw };
+    }
+    if (live) {
+      const file = aipetHandoff?.ipc?.handoffFile;
+      if (!file || !fs.existsSync(file)) {
+        console.error('engage out --live failed: HANDOFF file missing; engage already out — re-run handoff or check adapters/aipet/handoff.mjs');
+        process.exitCode = 2;
+        console.log(JSON.stringify({ engage: e, aipetHandoff }, null, 2));
+        return;
+      }
+      e = engageStampHandoff(td, id, { handoffFile: file, note: 'live handoff ok' });
+    }
+    console.log(JSON.stringify({ engage: e, aipetHandoff }, null, 2));
+    return;
+  }
+
+  if (sub === 'returned') {
+    const id = argVal(rest, '--id') || rest.find((a) => /^E-/.test(a));
+    if (!id) { console.error('usage: team engage returned --id E-001'); process.exitCode = 1; return; }
+    const e = engageMarkReturned(td, id);
+    const nextSteps = [`team engage deliver --id ${id}`, `team engage in --id ${id}`];
+    console.log(JSON.stringify({ engage: e, nextSteps, note: '已交回；下一步 deliver → in' }, null, 2));
     return;
   }
 
@@ -552,6 +648,7 @@ function main() {
       return;
     }
     if (cmd === 'engage') return cmdEngage(repo, args.slice(1));
+    if (cmd === 'ticket') return cmdTicket(repo, args.slice(1));
     if (cmd === 'parallel') return cmdParallel(repo, args.slice(1));
     usage();
     process.exitCode = 1;
