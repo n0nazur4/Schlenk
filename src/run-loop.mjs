@@ -9,8 +9,17 @@ import { loadBoard, saveBoard, setState } from './board.mjs';
 import { acquire, release, loadLeases } from './lease.mjs';
 import { enqueue, runHead } from './gate.mjs';
 import { writeSessionsManifest } from './sessions-from-board.mjs';
+import { openSessions } from '../adapters/dsh/open-sessions.mjs';
 
 const DEFAULT_GATE = 'node -e "process.exit(0)"';
+
+function spawnForNode(repo, nodeId, host) {
+  try {
+    return openSessions(repo, { host, dryRun: false, spawn: true, ids: [nodeId] });
+  } catch (e) {
+    return { ok: false, reason: e.message || String(e) };
+  }
+}
 
 function runDir(teamDir) {
   return path.join(teamDir, 'run');
@@ -125,6 +134,8 @@ function submitNode(td, repo, nodeId, gate) {
  * @param {boolean} [opts.auto] run hook then submit when claim succeeds
  * @param {string} [opts.hook] shell command; env TEAM_* set
  * @param {string} [opts.gate] integrate gate
+ * @param {boolean} [opts.spawn] launch DSH/Cursor windows for claimed node
+ * @param {string} [opts.host] dsh|cursor|both when spawn
  * @param {number} [opts.maxSteps=32]
  */
 export function runLoop(repo, teamDir, opts = {}) {
@@ -133,6 +144,8 @@ export function runLoop(repo, teamDir, opts = {}) {
     auto = false,
     hook = '',
     gate = DEFAULT_GATE,
+    spawn = false,
+    host = 'both',
     maxSteps = 32,
   } = opts;
 
@@ -244,6 +257,9 @@ export function runLoop(repo, teamDir, opts = {}) {
         packet.packetFile = files.packetFile;
         packet.hintFile = files.hintFile;
         claimed = { action: 'claim', nodeId: node.id, lease, paths, files, packet };
+        if (spawn) {
+          claimed.spawn = spawnForNode(repo, node.id, host);
+        }
         break;
       } catch (err) {
         if (err.code === 'LEASE_CONFLICT') {

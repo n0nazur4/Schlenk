@@ -25,6 +25,7 @@ import { writeSessionsManifest } from '../../src/sessions-from-board.mjs';
 import { getTemplate, applyTakeoverTemplate, listTemplates } from '../../src/takeover-templates.mjs';
 import { runLoop } from '../../src/run-loop.mjs';
 import { planParallel, arrangeParallel } from '../../src/parallel.mjs';
+import { openSessions } from '../../adapters/dsh/open-sessions.mjs';
 import { spawnSync } from 'node:child_process';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -63,13 +64,15 @@ function usage() {
   confirm              # sponsor confirms charter
   claim --node <id> --paths a,b [--owner <id>]
   submit --node <id> [--gate cmd]
-  run [--once] [--auto] [--hook cmd] [--gate cmd] [--json]
-                           # claim→work hint/hook→submit/integrate loop
+  run [--once] [--auto] [--hook cmd] [--gate cmd] [--json] [--spawn] [--host dsh|cursor|both]
+                           # claim→work hint/hook→submit/integrate; --spawn opens DSH/Cursor windows
   lease-acquire --owner <id> --paths a,b [--reason ...]
   lease-release --owner <id>
   integrate-enqueue --node <id> [--gate cmd]
   integrate-run
   sessions             # rewrite .team/sessions.json from board
+  sessions open [--host dsh|cursor|both] [--dry-run] [--spawn] [--ids a,b]
+                           # materialize named packs + truly open host windows
   add --id <id> --title <t> --role L2_workstream|L3_executor --parent <id> [--write a,b]
   engage new|out|deliver|in|list|start
   parallel plan|arrange [--base dir] [--no-worktree] [--nodes a,b]
@@ -418,14 +421,39 @@ function cmdSubmit(repo, args) {
   if (item?.state !== 'accepted') process.exitCode = 3;
 }
 
+function cmdSessions(repo, args) {
+  const td = teamDir(repo);
+  const sub = args[0];
+  if (sub === 'open') {
+    const rest = args.slice(1);
+    const host = argVal(rest, '--host') || 'both';
+    const dryRun = rest.includes('--dry-run');
+    const doSpawn = rest.includes('--spawn') || !dryRun;
+    const ids = (argVal(rest, '--ids') || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const proof = openSessions(repo, {
+      host,
+      dryRun,
+      spawn: dryRun ? false : doSpawn,
+      ids: ids.length ? ids : null,
+    });
+    console.log(JSON.stringify(proof, null, 2));
+    if (!proof.ok) process.exitCode = 2;
+    return;
+  }
+  const s = refreshSessions(td);
+  console.log(JSON.stringify(s, null, 2));
+}
+
 function cmdRun(repo, args) {
   const td = teamDir(repo);
   const once = args.includes('--once');
   const auto = args.includes('--auto');
   const asJson = args.includes('--json');
+  const doSpawn = args.includes('--spawn');
+  const host = argVal(args, '--host') || 'both';
   const hook = argVal(args, '--hook');
   const gate = argVal(args, '--gate') || DEFAULT_GATE;
-  const result = runLoop(repo, td, { once, auto, hook, gate });
+  const result = runLoop(repo, td, { once, auto, hook, gate, spawn: doSpawn, host });
   if (asJson) {
     console.log(JSON.stringify(result, null, 2));
   } else if (!result.ok) {
@@ -491,11 +519,7 @@ function main() {
     if (cmd === 'claim') return cmdClaim(repo, args);
     if (cmd === 'submit') return cmdSubmit(repo, args);
     if (cmd === 'run') return cmdRun(repo, args.slice(1));
-    if (cmd === 'sessions') {
-      const s = refreshSessions(teamDir(repo));
-      console.log(JSON.stringify(s, null, 2));
-      return;
-    }
+    if (cmd === 'sessions') return cmdSessions(repo, args.slice(1));
     if (cmd === 'lease-acquire') {
       const owner = argVal(args, '--owner');
       const paths = (argVal(args, '--paths') || '').split(',').filter(Boolean);
