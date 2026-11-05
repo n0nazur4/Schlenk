@@ -35,7 +35,13 @@ node <pm>/bin/team.mjs sessions
 ## 会话命名
 
 - 新建：`决策者` / `选型` / `需求分析` / `工期排期` / 实现向 L3
-- 接管 pintu：`决策者` / `视觉识别` / `拼图求解` / `龙门架执行` / `打分与学习`
+- 接管 pintu：
+  ```bash
+  team takeover pintu
+  # 或 team plan --mode takeover --template pintu
+  ```
+  → `决策者` / `视觉识别` / `拼图求解` / `龙门架执行拼图` / `打分与学习`  
+  写集见模板；重叠租约拒绝，不重叠可并行 claim。
 
 ## 降级：sessions.json
 

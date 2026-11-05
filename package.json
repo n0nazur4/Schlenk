@@ -1,6 +1,6 @@
-﻿{
+{
   "name": "project-team-pm",
-  "version": "0.2.0-phase-b",
+  "version": "0.2.0-phase-c",
   "private": true,
   "description": "Cross-tool PM control plane — Phase B DSH skill bootstrap",
   "type": "module",
@@ -15,6 +15,7 @@
     "team": "node ./bin/team.mjs",
     "test": "node --test skill/tests/*.test.mjs",
     "smoke": "powershell -ExecutionPolicy Bypass -File ./scripts/smoke-fixture.ps1",
+    "smoke:pintu": "powershell -ExecutionPolicy Bypass -File ./scripts/smoke-pintu.ps1",
     "install:dsh": "powershell -ExecutionPolicy Bypass -File ./adapters/dsh/install-dsh.ps1"
   },
   "files": [

@@ -17,18 +17,30 @@ export function saveLeases(teamDir, data) {
   fs.writeFileSync(leasesPath(teamDir), JSON.stringify(data, null, 2) + '\n');
 }
 
+/** Normalize glob to a directory/file prefix for overlap checks */
+function prefixOf(glob) {
+  const g = String(glob).replace(/\\/g, '/');
+  const star = g.search(/[*?]/);
+  const head = star === -1 ? g : g.slice(0, star);
+  return head.replace(/\/$/, '');
+}
+
+function pathOverlaps(x, y) {
+  if (x === y) return true;
+  const px = prefixOf(x);
+  const py = prefixOf(y);
+  if (!px || !py) return true; // empty / repo-root wildcards collide
+  if (px === py) return true;
+  if (px.startsWith(`${py}/`) || py.startsWith(`${px}/`)) return true;
+  // exact file vs glob with same prefix already covered; bare names
+  if (!x.includes('*') && !y.includes('*')) return false;
+  return false;
+}
+
 function overlaps(a, b) {
   for (const x of a) {
     for (const y of b) {
-      if (x === y || x.startsWith(y.replace(/\*\*$/, '')) || y.startsWith(x.replace(/\*\*$/, ''))) {
-        return true;
-      }
-      if (x.includes('*') || y.includes('*')) {
-        const rx = new RegExp('^' + x.replace(/\*\*/g, '.*').replace(/\*/g, '[^/]*') + '$');
-        const ry = new RegExp('^' + y.replace(/\*\*/g, '.*').replace(/\*/g, '[^/]*') + '$');
-        if (rx.test(y.replace(/\*\*/g, 'x')) || ry.test(x.replace(/\*\*/g, 'x'))) return true;
-        if (x.split('/')[0] === y.split('/')[0]) return true;
-      }
+      if (pathOverlaps(x, y)) return true;
     }
   }
   return false;

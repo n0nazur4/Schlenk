@@ -11,6 +11,7 @@ import { enqueue, runHead, loadQueue } from '../../src/gate.mjs';
 import { buildStatusJson } from '../../src/status-json.mjs';
 import { ensureEngagements } from '../../src/engage-schema.mjs';
 import { writeSessionsManifest } from '../../src/sessions-from-board.mjs';
+import { getTemplate, applyTakeoverTemplate, listTemplates } from '../../src/takeover-templates.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_GATE = 'node -e "process.exit(0)"';
@@ -42,7 +43,9 @@ function usage() {
   console.log(`team <command>
   init [--force]
   status [--json]
-  plan "<goal>"
+  plan "<goal>"                         # new-project stage L2s
+  plan --mode takeover --template pintu ["goal"]
+  takeover pintu [--goal "..."]         # alias of plan --mode takeover
   confirm              # sponsor confirms charter
   claim --node <id> --paths a,b [--owner <id>]
   submit --node <id> [--gate cmd]
@@ -131,14 +134,47 @@ function cmdStatus(repo, args) {
   }
 }
 
-function cmdPlan(repo, goal) {
+function cmdPlan(repo, goal, { mode = 'new', template = null } = {}) {
   const td = teamDir(repo);
   if (!fs.existsSync(td)) cmdInit(repo, []);
   const board = loadBoard(td);
   const charter = JSON.parse(fs.readFileSync(path.join(td, 'charter.json'), 'utf8'));
-  charter.goal = goal;
   charter.title = path.basename(repo);
   charter.confirmed = false;
+
+  if (mode === 'takeover') {
+    const tpl = getTemplate(template || 'pintu');
+    charter.goal = goal || tpl.defaultGoal;
+    applyTakeoverTemplate(board, tpl, { addNode });
+    // drop greenfield stage lines if present (takeover replaces planning stages)
+    for (const id of ['ws-select', 'ws-req', 'ws-sched']) {
+      const i = board.nodes.findIndex((n) => n.id === id);
+      if (i >= 0) board.nodes.splice(i, 1);
+    }
+    saveBoard(td, board);
+    fs.writeFileSync(path.join(td, 'charter.json'), JSON.stringify(charter, null, 2) + '\n');
+    fs.writeFileSync(
+      path.join(td, 'OWNERSHIP.json'),
+      JSON.stringify(
+        {
+          version: 2,
+          template: tpl.id,
+          modules: Object.fromEntries(tpl.workstreams.map((w) => [w.id, w.writeSet])),
+          note: '能力线写集；重叠不可并行 claim',
+        },
+        null,
+        2,
+      ) + '\n',
+    );
+    const sess = refreshSessions(td);
+    console.log(`接管模板：${tpl.title}（${tpl.id}）`);
+    console.log(treeLines(board));
+    console.log(`已写 .team/sessions.json（${sess.sessions.length}）`);
+    console.log('确认：team confirm');
+    return;
+  }
+
+  charter.goal = goal;
   fs.writeFileSync(path.join(td, 'charter.json'), JSON.stringify(charter, null, 2) + '\n');
   const streams = [
     { id: 'ws-select', title: '选型', role: 'L2_workstream' },
@@ -156,6 +192,16 @@ function cmdPlan(repo, goal) {
   console.log(treeLines(board));
   console.log(`已写 .team/sessions.json（${sess.sessions.length} 会话标签）— DSH 降级可读此清单`);
   console.log('确认：team confirm');
+}
+
+function cmdTakeover(repo, args) {
+  const name = args[0] || argVal(args, '--template') || 'pintu';
+  if (name === '--list' || args.includes('--list')) {
+    console.log(listTemplates().join('\n'));
+    return;
+  }
+  const goal = argVal(args, '--goal') || args.slice(1).filter((a) => !a.startsWith('--')).join(' ');
+  return cmdPlan(repo, goal, { mode: 'takeover', template: name });
 }
 
 function cmdConfirm(repo) {
@@ -258,14 +304,23 @@ function main() {
     if (cmd === 'init') return cmdInit(repo, args.slice(1));
     if (cmd === 'status') return cmdStatus(repo, args.slice(1));
     if (cmd === 'plan') {
-      const goal = args.slice(1).join(' ').replace(/^["']|["']$/g, '');
-      if (!goal) {
-        console.error('usage: team plan "<goal>"');
+      const rest = args.slice(1);
+      const mode = argVal(rest, '--mode') || 'new';
+      const template = argVal(rest, '--template') || null;
+      const goalParts = [];
+      for (let i = 0; i < rest.length; i += 1) {
+        if (rest[i] === '--mode' || rest[i] === '--template') { i += 1; continue; }
+        goalParts.push(rest[i]);
+      }
+      const goal = goalParts.join(' ').replace(/^["']|["']$/g, '');
+      if (mode !== 'takeover' && !goal) {
+        console.error('usage: team plan "<goal>" | team plan --mode takeover --template pintu');
         process.exitCode = 1;
         return;
       }
-      return cmdPlan(repo, goal);
+      return cmdPlan(repo, goal, { mode, template });
     }
+    if (cmd === 'takeover') return cmdTakeover(repo, args.slice(1));
     if (cmd === 'confirm') return cmdConfirm(repo);
     if (cmd === 'add') return cmdAdd(repo, args);
     if (cmd === 'claim') return cmdClaim(repo, args);
