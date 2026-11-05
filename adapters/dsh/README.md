@@ -1,26 +1,27 @@
 # DSH 适配
 
-## 一分钟接入
+## 安装
 
 ```powershell
-# A) 往产品仓写入说明块
-node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host dsh --repo <产品仓>
-
-# B) 部署可被宿主扫描的技能（junction → 本仓 skill/）
 node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host dsh --skill
+node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host dsh --repo D:\01_Projects\Active\ai-pet
 ```
 
-技能目录：`%USERPROFILE%\.dsh\skills\project-team`。`subagent` 扇出；`link --session <id>`。
+技能 junction：`%USERPROFILE%\.dsh\skills\project-team` → `project-team-pm/skill`
 
-## Manager / 执行者
+## 在 DSH 会话里
 
-1. Manager：工作区 = 产品仓根；读 `.team/MANAGER.md`；`node .team/tools/team.mjs status` / `doctor`。
-2. 派单：`dispatch --id T-00x` → 用输出的 cwd + `.team/local/sessions/T-00x.md` 开执行会话。
-3. 可选：`node .../services/manager-daemon.mjs start --cwd <产品仓>`。
+工作区 = 产品仓根（ai-pet）。读 `.team/MANAGER.md`，然后：
 
-## 控制面真相
+```powershell
+node .team/tools/team.mjs status
+node .team/tools/team.mjs doctor
+```
 
-永远是产品仓 `.team/` + CLI；本适配只解决「怎么开会话 / 怎么找到技能」。  
-源仓：`D:/01_Projects/Active/project-team-pm`。
+派单后 subagent cwd = 任务 worktree；`link --session <id> --name "可读名"`。
 
-lab 历史副本勿当真相；见仓根双源策略。
+## 验证（一条）
+
+```powershell
+node D:\01_Projects\Active\ai-pet\.team\tools\team.mjs status
+```
