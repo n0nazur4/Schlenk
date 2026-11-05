@@ -34,19 +34,24 @@ node .team/tools/team.mjs engage new --title "..." --to codex --from cursor --ta
 node .team/tools/team.mjs engage out --id E-001 [--dry-run]
 node .team/tools/team.mjs engage start --id E-001 --by codex
 node .team/tools/team.mjs engage deliver --id E-001 --head <sha> --files "a;b" --note "..."
-node .team/tools/team.mjs engage accept --id E-001 [--dry-run] [--skip-gate]
+node .team/tools/team.mjs engage accept --id E-001 [--dry-run] [--skip-gate] [--integrate] [--finalize]
 node .team/tools/team.mjs engage reject --id E-001 --reason "..."
 ```
 
 演示：`node examples/demo-engage.mjs`
 
-## accept → integrate
+## accept → integrate → finalize
 
-`ash
-node .team/tools/team.mjs engage accept --id E-001 --integrate
+```bash
+# 推荐一气呵成：门禁 → 并入 team/integration → team accept
+node .team/tools/team.mjs engage accept --id E-001 --integrate --finalize
 # 或 config.engage.autoIntegrate = true
 # dry-run：--dry-run --integrate（只记 intent，不合并）
-`
+```
+
+血缘落盘：`.team/engagements/E-***/LINEAGE.md` + `board.json.engagements.*.lineage`。
+
+`engage out` 会清掉该任务上的旧租约（含先前 `claim` 的 `tk:`），独占为 `engage:<host>`；接包方再用 token `claim` 可直接接手（无需 `--takeover`）。
 
 ## 出站 Launch 骨架
 

@@ -100,6 +100,30 @@ test('engage E2E: new→out→start→deliver→accept→integrate', () => {
   assert.match(st.stdout, /外包脉络|E-001/);
 });
 
+test('engage out clears prior tk claim lease (no dual lease)', () => {
+  const root = boot();
+  run(root, ['task', 'add', '--id', 'T-001', '--title', 'docs', '--module', 'm-docs',
+    '--write', 'docs/a.md', '--verify', 'node -e "process.exit(0)"']);
+  git(root, ['add', '-A']);
+  git(root, ['commit', '-m', 'task']);
+  run(root, ['dispatch', '--id', 'T-001']);
+  const sess = JSON.parse(fs.readFileSync(path.join(root, '.team', 'local', 'sessions', 'T-001.json'), 'utf8'));
+  run(sess.worktree, ['claim', 'T-001', '--token', sess.token]);
+  run(root, ['engage', 'new', '--title', 'lease', '--to', 'codex', '--from', 'cursor', '--task', 'T-001']);
+  run(root, ['engage', 'out', '--id', 'E-001']);
+  const board = JSON.parse(fs.readFileSync(path.join(root, '.team', 'local', 'board.json'), 'utf8'));
+  const leases = Object.values(board.leases || {}).filter((l) => l.taskId === 'T-001');
+  assert.equal(leases.length, 1, `expected 1 lease, got ${leases.map((l) => l.owner).join(',')}`);
+  assert.equal(leases[0].owner, 'engage:codex');
+  assert.equal(board.tasks['T-001'].claim.owner, 'engage:codex');
+  // vendor claim after out should succeed without --takeover
+  run(sess.worktree, ['claim', 'T-001', '--token', sess.token]);
+  const board2 = JSON.parse(fs.readFileSync(path.join(root, '.team', 'local', 'board.json'), 'utf8'));
+  const leases2 = Object.values(board2.leases || {}).filter((l) => l.taskId === 'T-001');
+  assert.equal(leases2.length, 1);
+  assert.match(leases2[0].owner, /^tk:/);
+});
+
 test('engage reject lineage then re-out', () => {
   const root = boot();
   run(root, ['engage', 'new', '--title', 'slice', '--to', 'claude-code', '--from', 'cursor', '--write', 'docs/**']);
