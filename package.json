@@ -1,31 +1,25 @@
 {
   "name": "project-team-pm",
-  "version": "0.1.0",
+  "version": "0.2.0-phase-a",
   "private": true,
-  "description": "Cross-tool project management control plane: .team/ protocol + CLI + Manager daemon + host adapters",
+  "description": "Cross-tool project management control plane (Phase A): nested board, path leases, integrate queue, status JSON v1",
   "type": "module",
   "engines": {
     "node": ">=20"
   },
   "bin": {
     "project-team": "./bin/team.mjs",
-    "team-pm": "./bin/team.mjs",
-    "team-managerd": "./services/manager-daemon.mjs"
+    "team-pm": "./bin/team.mjs"
   },
   "scripts": {
     "team": "node ./bin/team.mjs",
-    "managerd": "node ./services/manager-daemon.mjs",
-    "test": "node --test skill/tests/*.test.mjs services/manager-daemon.test.mjs",
-    "demo:adopt": "node ./examples/demo-adopt.mjs",
-    "demo:engage": "node ./examples/demo-engage.mjs"
+    "test": "node --test skill/tests/*.test.mjs"
   },
   "files": [
     "bin",
     "skill",
-    "services",
     "adapters",
     "docs",
-    "examples",
     "README.md"
   ],
   "license": "MIT"
