@@ -1,44 +1,53 @@
 ---
 name: project-team
-description: 跨工具项目管理：三层指挥链、看板、路径租约、合入门禁。先 DSH。Use when 新建工程、开工、plan、status、租约、合入。
+description: 跨工具项目管理：三层指挥链、看板、路径租约、合入门禁。先 DSH。Use when 新建工程、开工、plan、status、租约、合入、命名会话。
 ---
 
-# project-team 操作手册（Phase A）
+# project-team 操作手册（Phase B · DSH）
 
-你只当**赞助人**。左边是角色会话；底下是 `.team/` 状态机。真相不靠聊天。
+你只当**赞助人**。左边是角色会话；底下是 `.team/` 状态机。
 
-## 角色
+## 行为契约（agent 必遵）
 
-| 层级 | 角色 | 职责 |
-|---|---|---|
-| L0 | 赞助人 | 目标 / 验收；只答决策者汇总后的问题 |
-| L1 | 决策者（项目经理） | 组团队、批合入；唯一问赞助人 |
-| L2 | 能力线 | 阶段或产品能力交付边界 |
-| L3 | 执行 | 租约内改代码 |
+1. 无 `.team/` → `team init`
+2. 用户给目标 → `team plan "<goal>"` → **仅此一步等人**：`team confirm`（赞助人确认章程）
+3. 按 `.team/sessions.json` / 看板标题对齐命名会话：决策者(L1)、能力线(L2)、执行(L3)
+4. 推进：`team claim` → 改写集 → `team submit`（内含合入门禁）；或 `lease-*` + `integrate-*`
+5. 进度：`team status`；给 ai-pet：`team status --json`
+6. 问题只沿 L3→L2→L1；**只有决策者**汇总问赞助人
+7. 写文件前必须有租约；重叠则停写
+
+**禁止**让用户粘贴大段命令到聊天；agent 自己跑 CLI。
 
 ## 命令
 
 ```bash
 node <pm>/bin/team.mjs init
-node <pm>/bin/team.mjs plan "目标描述"
-node <pm>/bin/team.mjs status
+node <pm>/bin/team.mjs plan "目标"
+node <pm>/bin/team.mjs confirm
+node <pm>/bin/team.mjs add --id ex-1 --title "任务" --role L3_executor --parent ws-select --write README.md
+node <pm>/bin/team.mjs claim --node ex-1 --paths README.md
+node <pm>/bin/team.mjs submit --node ex-1
 node <pm>/bin/team.mjs status --json
-node <pm>/bin/team.mjs run
-node <pm>/bin/team.mjs lease-acquire --owner <id> --paths a,b
-node <pm>/bin/team.mjs integrate-enqueue --node <id> --gate "true"
-node <pm>/bin/team.mjs integrate-run
+node <pm>/bin/team.mjs sessions
 ```
 
-English: `init` · `plan "<goal>"` · `status [--json]` · `run` (stub) · `lease-acquire` · `integrate-run`
+## 会话命名
 
-## Agent 自举
+- 新建：`决策者` / `选型` / `需求分析` / `工期排期` / 实现向 L3
+- 接管 pintu：`决策者` / `视觉识别` / `拼图求解` / `龙门架执行` / `打分与学习`
 
-1. 无 `.team` → `init`
-2. 有目标 → `plan` → 等赞助人把 `charter.json.confirmed` 设为 `true`
-3. 会话名对齐看板标题：决策者 / 选型 / 需求分析 / 工期排期
-4. 写文件前租约；合入走队列 + 门禁
-5. 只有决策者汇总问赞助人
+## 降级：sessions.json
+
+若 DSH 宿主**没有**可靠「按标题创建子会话」API：
+
+1. `init`/`plan`/`add` 后自动写 `.team/sessions.json`
+2. 每项含 `label` / `role` / `promptHint`
+3. DSH / skill 读取该清单，用现有能力开同名会话或提示决策者会话按清单扇出
+4. **不要求用户粘贴**会话说明
+
+有原生子会话 API 时：按 `label` 创建 L1/L2/L3，仍以看板为真相。
 
 ## 安装
 
-见 `adapters/dsh/INSTALL.md`。Cursor 本轮不做；ai-pet 只读 `status --json`。
+见 `adapters/dsh/INSTALL.md` · `adapters/dsh/install-dsh.ps1`

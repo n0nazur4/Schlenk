@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 /**
- * Phase A team CLI — init | status | plan | run(stub)
- * Truth: .team/ ; status --json for ai-pet
+ * team CLI — Phase A core + Phase B (sessions.json, confirm, claim/submit smoke)
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,8 +10,10 @@ import { acquire, release, loadLeases } from '../../src/lease.mjs';
 import { enqueue, runHead, loadQueue } from '../../src/gate.mjs';
 import { buildStatusJson } from '../../src/status-json.mjs';
 import { ensureEngagements } from '../../src/engage-schema.mjs';
+import { writeSessionsManifest } from '../../src/sessions-from-board.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_GATE = 'node -e "process.exit(0)"';
 
 function findRepo(cwd = process.cwd()) {
   let d = cwd;
@@ -28,23 +29,58 @@ function teamDir(repo) {
   return path.join(repo, '.team');
 }
 
+function argVal(args, flag) {
+  const i = args.indexOf(flag);
+  return i >= 0 ? args[i + 1] : '';
+}
+
+function refreshSessions(td) {
+  return writeSessionsManifest(td);
+}
+
 function usage() {
   console.log(`team <command>
   init [--force]
   status [--json]
   plan "<goal>"
-  run          (Phase A stub — use claim/submit flow in later phases)
+  confirm              # sponsor confirms charter
+  claim --node <id> --paths a,b [--owner <id>]
+  submit --node <id> [--gate cmd]
+  run                  # stub: print next steps from board
   lease-acquire --owner <id> --paths a,b [--reason ...]
   lease-release --owner <id>
   integrate-enqueue --node <id> [--gate cmd]
   integrate-run
+  sessions             # rewrite .team/sessions.json from board
+  add --id <id> --title <t> --role L2_workstream|L3_executor --parent <id> [--write a,b]
 `);
 }
+
+function cmdAdd(repo, args) {
+  const td = teamDir(repo);
+  const id = argVal(args, '--id');
+  const title = argVal(args, '--title');
+  const role = argVal(args, '--role');
+  const parentId = argVal(args, '--parent') || null;
+  const writeSet = (argVal(args, '--write') || '').split(',').filter(Boolean);
+  if (!id || !title || !role) {
+    console.error('usage: team add --id <id> --title <t> --role <role> --parent <id> [--write a,b]');
+    process.exitCode = 1;
+    return;
+  }
+  const board = loadBoard(td);
+  addNode(board, { id, title, role, parentId, writeSet, state: 'ready' });
+  saveBoard(td, board);
+  const sess = refreshSessions(td);
+  console.log(JSON.stringify({ added: id, sessions: sess.sessions.length }, null, 2));
+}
+
 
 function cmdInit(repo, args) {
   const td = teamDir(repo);
   if (fs.existsSync(td) && !args.includes('--force')) {
     console.log('.team already exists');
+    refreshSessions(td);
     return;
   }
   fs.mkdirSync(td, { recursive: true });
@@ -60,7 +96,9 @@ function cmdInit(repo, args) {
     path.join(td, 'CHARTER.md'),
     `# 章程\n\n目标：（待填）\n\n非目标：\n\n验收：\n`,
   );
+  const sess = refreshSessions(td);
   console.log('initialized', td);
+  console.log(`sessions.json: ${sess.sessions.length} labels`);
 }
 
 function cmdStatus(repo, args) {
@@ -86,6 +124,11 @@ function cmdStatus(repo, args) {
   console.log(`合入队列: ${q.length}`);
   const eng = ensureEngagements(td).items || [];
   console.log(`外包卡: ${eng.length}`);
+  const sessPath = path.join(td, 'sessions.json');
+  if (fs.existsSync(sessPath)) {
+    const s = JSON.parse(fs.readFileSync(sessPath, 'utf8'));
+    console.log(`会话清单: ${s.sessions.length}（.team/sessions.json）`);
+  }
 }
 
 function cmdPlan(repo, goal) {
@@ -108,74 +151,168 @@ function cmdPlan(repo, goal) {
     }
   }
   saveBoard(td, board);
+  const sess = refreshSessions(td);
   console.log('已规划团队（待赞助人确认章程）:');
   console.log(treeLines(board));
-  console.log('确认后请将 .team/charter.json 的 confirmed 设为 true');
+  console.log(`已写 .team/sessions.json（${sess.sessions.length} 会话标签）— DSH 降级可读此清单`);
+  console.log('确认：team confirm');
+}
+
+function cmdConfirm(repo) {
+  const td = teamDir(repo);
+  const p = path.join(td, 'charter.json');
+  if (!fs.existsSync(p)) {
+    console.error('no charter — run team init / plan');
+    process.exitCode = 1;
+    return;
+  }
+  const charter = JSON.parse(fs.readFileSync(p, 'utf8'));
+  charter.confirmed = true;
+  fs.writeFileSync(p, JSON.stringify(charter, null, 2) + '\n');
+  console.log('章程已确认（charter.confirmed=true）');
+}
+
+/** Minimal claim: acquire lease + mark node in_progress */
+function cmdClaim(repo, args) {
+  const td = teamDir(repo);
+  const nodeId = argVal(args, '--node');
+  const paths = (argVal(args, '--paths') || '').split(',').filter(Boolean);
+  const owner = argVal(args, '--owner') || nodeId;
+  if (!nodeId || !paths.length) {
+    console.error('usage: team claim --node <id> --paths a,b [--owner <id>]');
+    process.exitCode = 1;
+    return;
+  }
+  const board = loadBoard(td);
+  const n = board.nodes.find((x) => x.id === nodeId);
+  if (!n) {
+    console.error(`missing node: ${nodeId}`);
+    process.exitCode = 1;
+    return;
+  }
+  const lease = acquire(td, { ownerId: owner, paths, reason: `claim ${nodeId}` });
+  if (!n.writeSet?.length) n.writeSet = [...paths];
+  setState(board, nodeId, 'in_progress');
+  saveBoard(td, board);
+  refreshSessions(td);
+  console.log(JSON.stringify({ claimed: nodeId, lease }, null, 2));
+}
+
+/** Minimal submit: enqueue + run gate + mark done */
+function cmdSubmit(repo, args) {
+  const td = teamDir(repo);
+  const nodeId = argVal(args, '--node');
+  const gate = argVal(args, '--gate') || DEFAULT_GATE;
+  if (!nodeId) {
+    console.error('usage: team submit --node <id> [--gate cmd]');
+    process.exitCode = 1;
+    return;
+  }
+  const board = loadBoard(td);
+  setState(board, nodeId, 'pending_integrate');
+  saveBoard(td, board);
+  enqueue(td, nodeId, gate);
+  const item = runHead(td, repo);
+  if (item?.state === 'accepted') {
+    const b = loadBoard(td);
+    setState(b, nodeId, 'done');
+    saveBoard(td, b);
+    release(td, nodeId);
+    refreshSessions(td);
+  }
+  console.log(JSON.stringify(item, null, 2));
+  if (item?.state !== 'accepted') process.exitCode = 3;
+}
+
+function cmdRun(repo) {
+  const td = teamDir(repo);
+  if (!fs.existsSync(td)) {
+    console.log('无 .team — 先 team init');
+    return;
+  }
+  const charter = JSON.parse(fs.readFileSync(path.join(td, 'charter.json'), 'utf8'));
+  if (!charter.confirmed) {
+    console.log('章程未确认 — 赞助人执行: team confirm');
+    return;
+  }
+  const board = loadBoard(td);
+  const next = board.nodes.find((n) => n.role === 'L3_executor' && n.state !== 'done' && n.state !== 'cancelled')
+    || board.nodes.find((n) => n.role === 'L2_workstream' && n.state === 'ready');
+  console.log('Phase B: 自动推进仍由决策者会话编排；建议下一步:');
+  if (next) {
+    console.log(`  team claim --node ${next.id} --paths ${(next.writeSet || ['docs/**']).join(',')}`);
+    console.log(`  # 在租约内改文件后:`);
+    console.log(`  team submit --node ${next.id}`);
+  } else {
+    console.log('  （无就绪任务；可用 plan 加能力线或手工 addNode）');
+  }
+  console.log('  team status / team status --json');
 }
 
 function main() {
   const args = process.argv.slice(2);
   const cmd = args[0];
   const repo = findRepo();
-  if (!cmd || cmd === '-h' || cmd === '--help') return usage();
-  if (cmd === 'init') return cmdInit(repo, args.slice(1));
-  if (cmd === 'status') return cmdStatus(repo, args.slice(1));
-  if (cmd === 'plan') {
-    const goal = args.slice(1).join(' ').replace(/^["']|["']$/g, '');
-    if (!goal) {
-      console.error('usage: team plan "<goal>"');
-      process.exitCode = 1;
+  try {
+    if (!cmd || cmd === '-h' || cmd === '--help') return usage();
+    if (cmd === 'init') return cmdInit(repo, args.slice(1));
+    if (cmd === 'status') return cmdStatus(repo, args.slice(1));
+    if (cmd === 'plan') {
+      const goal = args.slice(1).join(' ').replace(/^["']|["']$/g, '');
+      if (!goal) {
+        console.error('usage: team plan "<goal>"');
+        process.exitCode = 1;
+        return;
+      }
+      return cmdPlan(repo, goal);
+    }
+    if (cmd === 'confirm') return cmdConfirm(repo);
+    if (cmd === 'add') return cmdAdd(repo, args);
+    if (cmd === 'claim') return cmdClaim(repo, args);
+    if (cmd === 'submit') return cmdSubmit(repo, args);
+    if (cmd === 'run') return cmdRun(repo);
+    if (cmd === 'sessions') {
+      const s = refreshSessions(teamDir(repo));
+      console.log(JSON.stringify(s, null, 2));
       return;
     }
-    return cmdPlan(repo, goal);
-  }
-  if (cmd === 'run') {
-    console.log('Phase A: team run 尚未实现自动推进；请用 status 查看看板，后续 Phase B 接通 DSH。');
-    return;
-  }
-  if (cmd === 'lease-acquire') {
-    const owner = argVal(args, '--owner');
-    const paths = (argVal(args, '--paths') || '').split(',').filter(Boolean);
-    const reason = argVal(args, '--reason') || '';
-    const lease = acquire(teamDir(repo), { ownerId: owner, paths, reason });
-    console.log(JSON.stringify(lease, null, 2));
-    return;
-  }
-  if (cmd === 'lease-release') {
-    release(teamDir(repo), argVal(args, '--owner'));
-    console.log('released');
-    return;
-  }
-  if (cmd === 'integrate-enqueue') {
-    const item = enqueue(
-      teamDir(repo),
-      argVal(args, '--node'),
-      argVal(args, '--gate') || 'node -e "process.exit(0)"',
-    );
-    console.log(JSON.stringify(item, null, 2));
-    return;
-  }
-  if (cmd === 'integrate-run') {
-    const item = runHead(teamDir(repo), repo);
-    console.log(JSON.stringify(item, null, 2));
-    if (item?.state === 'accepted') {
-      const board = loadBoard(teamDir(repo));
-      try {
-        setState(board, item.nodeId, 'done');
-        saveBoard(teamDir(repo), board);
-      } catch {
-        /* node may be synthetic in tests */
-      }
+    if (cmd === 'lease-acquire') {
+      const owner = argVal(args, '--owner');
+      const paths = (argVal(args, '--paths') || '').split(',').filter(Boolean);
+      const reason = argVal(args, '--reason') || '';
+      const lease = acquire(teamDir(repo), { ownerId: owner, paths, reason });
+      console.log(JSON.stringify(lease, null, 2));
+      return;
     }
-    return;
+    if (cmd === 'lease-release') {
+      release(teamDir(repo), argVal(args, '--owner'));
+      console.log('released');
+      return;
+    }
+    if (cmd === 'integrate-enqueue') {
+      const item = enqueue(teamDir(repo), argVal(args, '--node'), argVal(args, '--gate') || DEFAULT_GATE);
+      console.log(JSON.stringify(item, null, 2));
+      return;
+    }
+    if (cmd === 'integrate-run') {
+      const item = runHead(teamDir(repo), repo);
+      console.log(JSON.stringify(item, null, 2));
+      if (item?.state === 'accepted') {
+        const board = loadBoard(teamDir(repo));
+        try {
+          setState(board, item.nodeId, 'done');
+          saveBoard(teamDir(repo), board);
+          refreshSessions(teamDir(repo));
+        } catch { /* synthetic */ }
+      }
+      return;
+    }
+    usage();
+    process.exitCode = 1;
+  } catch (e) {
+    console.error(e.message || e);
+    process.exitCode = e.code === 'LEASE_CONFLICT' ? 3 : 1;
   }
-  usage();
-  process.exitCode = 1;
-}
-
-function argVal(args, flag) {
-  const i = args.indexOf(flag);
-  return i >= 0 ? args[i + 1] : '';
 }
 
 main();

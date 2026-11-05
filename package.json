@@ -1,8 +1,8 @@
-{
+﻿{
   "name": "project-team-pm",
-  "version": "0.2.0-phase-a",
+  "version": "0.2.0-phase-b",
   "private": true,
-  "description": "Cross-tool PM control plane (Phase A): src/ board+lease+gate + team CLI",
+  "description": "Cross-tool PM control plane — Phase B DSH skill bootstrap",
   "type": "module",
   "engines": {
     "node": ">=20"
@@ -13,13 +13,16 @@
   },
   "scripts": {
     "team": "node ./bin/team.mjs",
-    "test": "node --test skill/tests/*.test.mjs"
+    "test": "node --test skill/tests/*.test.mjs",
+    "smoke": "powershell -ExecutionPolicy Bypass -File ./scripts/smoke-fixture.ps1",
+    "install:dsh": "powershell -ExecutionPolicy Bypass -File ./adapters/dsh/install-dsh.ps1"
   },
   "files": [
     "bin",
     "src",
     "skill",
     "adapters",
+    "scripts",
     "docs",
     "README.md"
   ],
