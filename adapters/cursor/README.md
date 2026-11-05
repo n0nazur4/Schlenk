@@ -32,3 +32,12 @@ node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host cursor -
 2. 派单：`dispatch --id T-00x` → 新 Agent，cwd = 任务 worktree，prompt = sessions 简报。
 3. 记会话：`node .team/tools/team.mjs link T-00x --session <id>`。
 4. 可选守护：`node .team/tools/managerd.mjs start --cwd <仓> --once`。
+
+## 一键开会话（ai-pet）
+
+```powershell
+pwsh -NoProfile -File D:\01_Projects\Active\ai-pet\scripts\open-cursor-sessions.ps1 -Integration
+# 同源模板：adapters/cursor/open-sessions.ps1
+```
+
+见 `SESSIONS.md` / 产品仓 `.team/CURSOR_SESSIONS.md`。
