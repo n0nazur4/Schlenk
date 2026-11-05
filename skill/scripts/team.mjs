@@ -9,9 +9,21 @@ import { addNode, loadBoard, saveBoard, treeLines, setState } from '../../src/bo
 import { acquire, release, loadLeases } from '../../src/lease.mjs';
 import { enqueue, runHead, loadQueue } from '../../src/gate.mjs';
 import { buildStatusJson } from '../../src/status-json.mjs';
-import { ensureEngagements } from '../../src/engage-schema.mjs';
+import { renderHumanStatus } from '../../src/status-view.mjs';
+import {
+  ensureEngagements,
+  addDraft,
+  engageOut,
+  engageMarkInProgress,
+  engageDeliver,
+  engageAccept,
+  engageReject,
+  listEngages,
+  getEngage,
+} from '../../src/engage-schema.mjs';
 import { writeSessionsManifest } from '../../src/sessions-from-board.mjs';
 import { getTemplate, applyTakeoverTemplate, listTemplates } from '../../src/takeover-templates.mjs';
+import { spawnSync } from 'node:child_process';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DEFAULT_GATE = 'node -e "process.exit(0)"';
@@ -56,6 +68,7 @@ function usage() {
   integrate-run
   sessions             # rewrite .team/sessions.json from board
   add --id <id> --title <t> --role L2_workstream|L3_executor --parent <id> [--write a,b]
+  engage new|out|deliver|in|list|start
 `);
 }
 
@@ -111,27 +124,134 @@ function cmdStatus(repo, args) {
     process.exitCode = 1;
     return;
   }
+  const snap = buildStatusJson(repo, td);
   if (args.includes('--json')) {
-    console.log(JSON.stringify(buildStatusJson(repo, td), null, 2));
+    console.log(JSON.stringify(snap, null, 2));
     return;
   }
-  const board = loadBoard(td);
-  const charter = JSON.parse(fs.readFileSync(path.join(td, 'charter.json'), 'utf8'));
-  console.log(`仓库: ${repo}`);
-  console.log(`章程确认: ${charter.confirmed}  目标: ${charter.goal || '(空)'}`);
-  console.log('组织树:');
-  console.log(treeLines(board) || '(空)');
-  const leases = loadLeases(td).leases || [];
-  console.log(`租约: ${leases.length}`);
-  const q = loadQueue(td).items || [];
-  console.log(`合入队列: ${q.length}`);
-  const eng = ensureEngagements(td).items || [];
-  console.log(`外包卡: ${eng.length}`);
-  const sessPath = path.join(td, 'sessions.json');
-  if (fs.existsSync(sessPath)) {
-    const s = JSON.parse(fs.readFileSync(sessPath, 'utf8'));
-    console.log(`会话清单: ${s.sessions.length}（.team/sessions.json）`);
+  console.log(renderHumanStatus(snap, { board: loadBoard(td), teamDir: td }));
+}
+
+function aipetHandoffOut(repo, e) {
+  const hook = path.resolve(__dirname, '..', '..', 'adapters', 'aipet', 'handoff.mjs');
+  if (!fs.existsSync(hook) || !e.briefPath) return null;
+  const r = spawnSync(
+    process.execPath,
+    [hook, 'out', '--brief', e.briefPath, '--host', e.host || 'generic', '--id', e.id, '--dry-run'],
+    { encoding: 'utf8', windowsHide: true },
+  );
+  return r.stdout?.trim() || r.stderr?.trim() || null;
+}
+
+function cmdEngage(repo, args) {
+  const td = teamDir(repo);
+  ensureEngagements(td);
+  const sub = args[0];
+  const rest = args.slice(1);
+
+  if (sub === 'list' || !sub) {
+    const items = listEngages(td);
+    if (!items.length) { console.log('（无外包卡）'); return; }
+    for (const e of items) {
+      console.log(`${e.id}\t${e.state}\t${e.host}\t${e.title}\tvia=${e.handoffVia}`);
+    }
+    return;
   }
+
+  if (sub === 'new') {
+    const title = argVal(rest, '--title') || rest.find((a) => !a.startsWith('--')) || '';
+    const host = argVal(rest, '--host') || argVal(rest, '--to') || 'generic';
+    const writeSet = (argVal(rest, '--write') || argVal(rest, '--write-set') || '').split(',').filter(Boolean);
+    const id = argVal(rest, '--id') || undefined;
+    const item = addDraft(td, { id, title: title || '外包切片', writeSet, host });
+    console.log(JSON.stringify(item, null, 2));
+    return;
+  }
+
+  if (sub === 'out') {
+    const id = argVal(rest, '--id') || rest.find((a) => /^E-/.test(a));
+    if (!id) { console.error('usage: team engage out --id E-001 [--host x] [--write a,b]'); process.exitCode = 1; return; }
+    const host = argVal(rest, '--host') || undefined;
+    const writeSet = (argVal(rest, '--write') || argVal(rest, '--write-set') || '').split(',').filter(Boolean);
+    const e = engageOut(td, id, { host, writeSet: writeSet.length ? writeSet : undefined });
+    // lease to vendor side (engage:host)
+    if (e.writeSet?.length) {
+      try {
+        acquire(td, { ownerId: `engage:${e.host}:${e.id}`, paths: e.writeSet, reason: `engage out ${e.id}` });
+      } catch (err) {
+        if (err.code !== 'LEASE_CONFLICT') throw err;
+        console.error('警告: 写集租约冲突，仍已 out；请仲裁后继续');
+      }
+    }
+    const hookOut = aipetHandoffOut(repo, e);
+    console.log(JSON.stringify({ engage: e, aipetHandoff: hookOut ? JSON.parse(hookOut) : null }, null, 2));
+    return;
+  }
+
+  if (sub === 'start') {
+    const id = argVal(rest, '--id');
+    const e = engageMarkInProgress(td, id);
+    console.log(JSON.stringify(e, null, 2));
+    return;
+  }
+
+  if (sub === 'deliver') {
+    const id = argVal(rest, '--id');
+    const e = engageDeliver(td, id, { note: argVal(rest, '--note') || '' });
+    console.log(JSON.stringify(e, null, 2));
+    return;
+  }
+
+  if (sub === 'in') {
+    const id = argVal(rest, '--id');
+    if (!id) { console.error('usage: team engage in --id E-001 [--gate cmd] [--integrate] [--reject --reason ...]'); process.exitCode = 1; return; }
+    const { e } = getEngage(td, id);
+    if (e.state !== 'delivered' && e.state !== 'out' && e.state !== 'in_progress') {
+      // allow deliver then in in one step from out/in_progress
+      if (e.state === 'draft') {
+        console.error('engage still draft — out first');
+        process.exitCode = 2;
+        return;
+      }
+    }
+    if (e.state === 'out' || e.state === 'in_progress') {
+      engageDeliver(td, id, { note: 'auto-deliver on in' });
+    }
+    if (rest.includes('--reject')) {
+      const reason = argVal(rest, '--reason') || 'rejected on in';
+      const rej = engageReject(td, id, { reason });
+      console.log(JSON.stringify(rej, null, 2));
+      return;
+    }
+    const gate = argVal(rest, '--gate') || DEFAULT_GATE;
+    const logFile = path.join(td, 'logs', `engage-${id}-${Date.now().toString(36)}.log`);
+    fs.mkdirSync(path.dirname(logFile), { recursive: true });
+    const gr = spawnSync(gate, { shell: true, cwd: repo, encoding: 'utf8', windowsHide: true });
+    fs.writeFileSync(logFile, `${gr.stdout || ''}\n${gr.stderr || ''}`, 'utf8');
+    if (gr.status !== 0) {
+      const rej = engageReject(td, id, { reason: `gate failed exit ${gr.status}` });
+      console.log(JSON.stringify({ engage: rej, gateExit: gr.status, logFile }, null, 2));
+      process.exitCode = 3;
+      return;
+    }
+    const acc = engageAccept(td, id, { note: 'gate ok' });
+    release(td, `engage:${acc.host}:${acc.id}`);
+    if (rest.includes('--integrate') && acc.nodeId) {
+      enqueue(td, acc.nodeId, gate);
+      const item = runHead(td, repo);
+      if (item?.state === 'accepted') {
+        const board = loadBoard(td);
+        try { setState(board, acc.nodeId, 'done'); saveBoard(td, board); } catch { /* */ }
+      }
+      console.log(JSON.stringify({ engage: acc, integrate: item }, null, 2));
+      return;
+    }
+    console.log(JSON.stringify(acc, null, 2));
+    return;
+  }
+
+  console.error('engage subcommands: new|out|start|deliver|in|list');
+  process.exitCode = 1;
 }
 
 function cmdPlan(repo, goal, { mode = 'new', template = null } = {}) {
@@ -362,11 +482,12 @@ function main() {
       }
       return;
     }
+    if (cmd === 'engage') return cmdEngage(repo, args.slice(1));
     usage();
     process.exitCode = 1;
   } catch (e) {
     console.error(e.message || e);
-    process.exitCode = e.code === 'LEASE_CONFLICT' ? 3 : 1;
+    process.exitCode = e.code === 'LEASE_CONFLICT' || e.code === 'BAD_ENGAGE_STATE' ? 3 : 1;
   }
 }
 
