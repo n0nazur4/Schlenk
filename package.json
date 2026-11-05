@@ -1,8 +1,8 @@
 {
   "name": "project-team-pm",
-  "version": "0.2.0-phase-d",
+  "version": "0.3.0-phase-e",
   "private": true,
-  "description": "Cross-tool PM control plane — Phase B DSH skill bootstrap",
+  "description": "Cross-tool PM control plane — Phase E run/parallel/live handoff",
   "type": "module",
   "engines": {
     "node": ">=20"
@@ -17,7 +17,9 @@
     "smoke": "powershell -ExecutionPolicy Bypass -File ./scripts/smoke-fixture.ps1",
     "smoke:pintu": "powershell -ExecutionPolicy Bypass -File ./scripts/smoke-pintu.ps1",
     "install:dsh": "powershell -ExecutionPolicy Bypass -File ./adapters/dsh/install-dsh.ps1",
-    "smoke:engage": "powershell -ExecutionPolicy Bypass -File ./scripts/smoke-engage.ps1"
+    "smoke:engage": "powershell -ExecutionPolicy Bypass -File ./scripts/smoke-engage.ps1",
+    "smoke:run": "powershell -ExecutionPolicy Bypass -File ./scripts/smoke-run.ps1",
+    "smoke:parallel": "powershell -ExecutionPolicy Bypass -File ./scripts/smoke-parallel.ps1"
   },
   "files": [
     "bin",

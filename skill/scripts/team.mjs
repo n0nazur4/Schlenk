@@ -23,6 +23,7 @@ import {
 } from '../../src/engage-schema.mjs';
 import { writeSessionsManifest } from '../../src/sessions-from-board.mjs';
 import { getTemplate, applyTakeoverTemplate, listTemplates } from '../../src/takeover-templates.mjs';
+import { runLoop } from '../../src/run-loop.mjs';
 import { spawnSync } from 'node:child_process';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -61,7 +62,8 @@ function usage() {
   confirm              # sponsor confirms charter
   claim --node <id> --paths a,b [--owner <id>]
   submit --node <id> [--gate cmd]
-  run                  # stub: print next steps from board
+  run [--once] [--auto] [--hook cmd] [--gate cmd] [--json]
+                           # claim→work hint/hook→submit/integrate loop
   lease-acquire --owner <id> --paths a,b [--reason ...]
   lease-release --owner <id>
   integrate-enqueue --node <id> [--gate cmd]
@@ -390,29 +392,46 @@ function cmdSubmit(repo, args) {
   if (item?.state !== 'accepted') process.exitCode = 3;
 }
 
-function cmdRun(repo) {
+function cmdRun(repo, args) {
   const td = teamDir(repo);
-  if (!fs.existsSync(td)) {
-    console.log('无 .team — 先 team init');
-    return;
-  }
-  const charter = JSON.parse(fs.readFileSync(path.join(td, 'charter.json'), 'utf8'));
-  if (!charter.confirmed) {
-    console.log('章程未确认 — 赞助人执行: team confirm');
-    return;
-  }
-  const board = loadBoard(td);
-  const next = board.nodes.find((n) => n.role === 'L3_executor' && n.state !== 'done' && n.state !== 'cancelled')
-    || board.nodes.find((n) => n.role === 'L2_workstream' && n.state === 'ready');
-  console.log('Phase B: 自动推进仍由决策者会话编排；建议下一步:');
-  if (next) {
-    console.log(`  team claim --node ${next.id} --paths ${(next.writeSet || ['docs/**']).join(',')}`);
-    console.log(`  # 在租约内改文件后:`);
-    console.log(`  team submit --node ${next.id}`);
+  const once = args.includes('--once');
+  const auto = args.includes('--auto');
+  const asJson = args.includes('--json');
+  const hook = argVal(args, '--hook');
+  const gate = argVal(args, '--gate') || DEFAULT_GATE;
+  const result = runLoop(repo, td, { once, auto, hook, gate });
+  if (asJson) {
+    console.log(JSON.stringify(result, null, 2));
+  } else if (!result.ok) {
+    if (result.reason === 'no_team') console.log('无 .team — 先 team init');
+    else if (result.reason === 'charter_unconfirmed') console.log('章程未确认 — 赞助人执行: team confirm');
+    else console.log(JSON.stringify(result, null, 2));
   } else {
-    console.log('  （无就绪任务；可用 plan 加能力线或手工 addNode）');
+    for (const s of result.steps) {
+      if (s.action === 'claim' || s.action === 'claim_work_submit') {
+        console.log(`claimed ${s.nodeId} paths=${(s.paths || []).join(',')}`);
+        if (s.files?.hintFile) console.log(`  work hint: ${s.files.hintFile}`);
+        if (s.submit) console.log(`  submit → ${s.submit.state}`);
+      } else if (s.action === 'work' || s.action === 'work_submit') {
+        console.log(`work ${s.nodeId}${s.submit ? ` → submit ${s.submit.state}` : ' (packet refreshed)'}`);
+      } else if (s.action === 'integrate') {
+        console.log(`integrate ${s.nodeId} → ${s.result?.state}`);
+      } else if (s.action === 'idle') {
+        console.log('idle — 无待执行节点');
+      } else if (s.action === 'blocked' || s.action === 'claim_skip') {
+        console.log(`${s.action}: ${s.note || s.nodeId || ''} ${s.holder || ''}`);
+      } else if (s.action?.includes('hook_failed')) {
+        console.log(`hook failed on ${s.nodeId}: ${(s.hook?.stderr || s.hook?.stdout || '').slice(0, 200)}`);
+      } else {
+        console.log(`${s.action}: ${s.nodeId || s.note || ''}`);
+      }
+    }
+    console.log(`advanced=${result.advanced} remaining=${result.remaining} leases=${result.leases}`);
   }
-  console.log('  team status / team status --json');
+  if (!result.ok) process.exitCode = 2;
+  else if (result.steps.some((s) => String(s.action).includes('hook_failed') || s.submit?.state === 'failed')) {
+    process.exitCode = 3;
+  }
 }
 
 function main() {
@@ -445,7 +464,7 @@ function main() {
     if (cmd === 'add') return cmdAdd(repo, args);
     if (cmd === 'claim') return cmdClaim(repo, args);
     if (cmd === 'submit') return cmdSubmit(repo, args);
-    if (cmd === 'run') return cmdRun(repo);
+    if (cmd === 'run') return cmdRun(repo, args.slice(1));
     if (cmd === 'sessions') {
       const s = refreshSessions(teamDir(repo));
       console.log(JSON.stringify(s, null, 2));
