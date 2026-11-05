@@ -74,3 +74,22 @@ test('aipet handoff stub dry-run', () => {
   assert.equal(j.handoffVia, 'ai-pet');
   assert.equal(j.dryRun, true);
 });
+
+test('aipet handoff --live writes ~/.handoff/latest.txt IPC', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'team-e-live-'));
+  const brief = path.join(dir, 'BRIEF.md');
+  fs.writeFileSync(brief, '# engage brief\n');
+  const r = spawnSync(
+    process.execPath,
+    [handoff, 'out', '--brief', brief, '--host', 'codex', '--id', 'E-LIVE', '--live', '--repo', dir],
+    { encoding: 'utf8', windowsHide: true },
+  );
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  const j = JSON.parse(r.stdout);
+  assert.equal(j.live, true);
+  assert.equal(j.dryRun, false);
+  assert.ok(j.ipc?.handoffFile);
+  assert.ok(fs.existsSync(j.ipc.handoffFile));
+  const latest = fs.readFileSync(j.ipc.latestPath, 'utf8');
+  assert.ok(latest.includes(j.ipc.handoffFile));
+});

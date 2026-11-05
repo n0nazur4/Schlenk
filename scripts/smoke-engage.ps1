@@ -25,6 +25,16 @@ try {
   team engage new --id E-001 --title "vendor slice" --host codex --write "vendor/**"
   team engage out --id E-001
   if (-not (Test-Path .team\engagements\E-001\BRIEF.md)) { throw "brief missing" }
+
+  # live IPC (file contract ~/.handoff/latest.txt) — prove bridge, not pet UI
+  $Handoff = Join-Path $Pm "adapters\aipet\handoff.mjs"
+  $brief = Join-Path $fixture ".team\engagements\E-001\BRIEF.md"
+  $liveJson = Join-Path $env:TEMP "pt-d-live.json"
+  & node -e "const {spawnSync,}=require('child_process');const r=spawnSync(process.execPath,[process.argv[1],'out','--brief',process.argv[2],'--host','codex','--id','E-001','--live','--repo',process.argv[3]],{encoding:'utf8'});if(r.status){console.error(r.stderr||r.stdout);process.exit(r.status||1)};require('fs').writeFileSync(process.argv[4], r.stdout);" $Handoff $brief $fixture $liveJson
+  if ($LASTEXITCODE -ne 0) { throw "handoff --live failed" }
+  & node -e "const j=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8')); if(j.dryRun) throw new Error('expected live'); if(!j.ipc||!j.ipc.handoffFile) throw new Error('no ipc file'); require('fs').accessSync(j.ipc.handoffFile); console.log('LIVE HANDOFF OK');" $liveJson
+  if ($LASTEXITCODE -ne 0) { throw "live check failed" }
+
   team engage deliver --id E-001
   team engage in --id E-001 --gate "node -e `"process.exit(0)`""
 

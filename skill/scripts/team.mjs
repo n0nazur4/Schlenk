@@ -24,6 +24,7 @@ import {
 import { writeSessionsManifest } from '../../src/sessions-from-board.mjs';
 import { getTemplate, applyTakeoverTemplate, listTemplates } from '../../src/takeover-templates.mjs';
 import { runLoop } from '../../src/run-loop.mjs';
+import { planParallel, arrangeParallel } from '../../src/parallel.mjs';
 import { spawnSync } from 'node:child_process';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -71,7 +72,31 @@ function usage() {
   sessions             # rewrite .team/sessions.json from board
   add --id <id> --title <t> --role L2_workstream|L3_executor --parent <id> [--write a,b]
   engage new|out|deliver|in|list|start
+  parallel plan|arrange [--base dir] [--no-worktree] [--nodes a,b]
 `);
+}
+
+function cmdParallel(repo, args) {
+  const td = teamDir(repo);
+  const sub = args[0];
+  if (sub === 'plan') {
+    console.log(JSON.stringify(planParallel(td), null, 2));
+    return;
+  }
+  if (sub === 'arrange') {
+    const base = argVal(args, '--base') || undefined;
+    const useWorktree = !args.includes('--no-worktree');
+    const nodes = (argVal(args, '--nodes') || '').split(',').filter(Boolean);
+    const proof = arrangeParallel(repo, td, {
+      baseDir: base,
+      useWorktree,
+      nodeIds: nodes.length ? nodes : undefined,
+    });
+    console.log(JSON.stringify(proof, null, 2));
+    return;
+  }
+  console.error('usage: team parallel plan|arrange [--base dir] [--no-worktree] [--nodes a,b]');
+  process.exitCode = 1;
 }
 
 function cmdAdd(repo, args) {
@@ -134,12 +159,13 @@ function cmdStatus(repo, args) {
   console.log(renderHumanStatus(snap, { board: loadBoard(td), teamDir: td }));
 }
 
-function aipetHandoffOut(repo, e) {
+function aipetHandoffOut(repo, e, { live = false } = {}) {
   const hook = path.resolve(__dirname, '..', '..', 'adapters', 'aipet', 'handoff.mjs');
   if (!fs.existsSync(hook) || !e.briefPath) return null;
+  const mode = live ? '--live' : '--dry-run';
   const r = spawnSync(
     process.execPath,
-    [hook, 'out', '--brief', e.briefPath, '--host', e.host || 'generic', '--id', e.id, '--dry-run'],
+    [hook, 'out', '--brief', e.briefPath, '--host', e.host || 'generic', '--id', e.id, '--repo', repo, mode],
     { encoding: 'utf8', windowsHide: true },
   );
   return r.stdout?.trim() || r.stderr?.trim() || null;
@@ -185,7 +211,7 @@ function cmdEngage(repo, args) {
         console.error('警告: 写集租约冲突，仍已 out；请仲裁后继续');
       }
     }
-    const hookOut = aipetHandoffOut(repo, e);
+    const hookOut = aipetHandoffOut(repo, e, { live: rest.includes('--live') });
     console.log(JSON.stringify({ engage: e, aipetHandoff: hookOut ? JSON.parse(hookOut) : null }, null, 2));
     return;
   }
@@ -502,6 +528,7 @@ function main() {
       return;
     }
     if (cmd === 'engage') return cmdEngage(repo, args.slice(1));
+    if (cmd === 'parallel') return cmdParallel(repo, args.slice(1));
     usage();
     process.exitCode = 1;
   } catch (e) {
