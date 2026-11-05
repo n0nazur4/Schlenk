@@ -193,6 +193,46 @@ test('(d) handoff in writes 已交回 marker + next-step hints', () => {
   );
 });
 
+test('(e) pet RETURNED.md writeback → status stamps returnedAt + personQueue', () => {
+  const dir = fixture();
+  assert.equal(
+    run(dir, [
+      'engage',
+      'new',
+      '--id',
+      'E-PET',
+      '--title',
+      '桌宠回执',
+      '--host',
+      'codex',
+      '--write',
+      'vendor/**',
+    ]).status,
+    0,
+  );
+  assert.equal(run(dir, ['engage', 'out', '--id', 'E-PET']).status, 0);
+
+  // Simulate ai-pet writeReturnReceipt: receipt file only, no engagements.json mutate.
+  const marker = path.join(dir, '.team', 'engagements', 'E-PET', 'RETURNED.md');
+  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  fs.writeFileSync(
+    marker,
+    ['# 已交回 · E-PET', '', `at: ${new Date().toISOString()}`, 'source: ai-pet', ''].join('\n'),
+    'utf8',
+  );
+  const before = JSON.parse(fs.readFileSync(path.join(dir, '.team', 'engagements.json'), 'utf8'));
+  assert.ok(!before.items.find((x) => x.id === 'E-PET')?.returnedAt);
+
+  const status = JSON.parse(run(dir, ['status', '--json']).stdout);
+  const eng = status.engagements.find((e) => e.id === 'E-PET');
+  assert.ok(eng?.returnedAt, 'status must consume RETURNED.md → returnedAt');
+  assert.ok(
+    status.personQueue.some(
+      (p) => (p.engageId === 'E-PET' || p.id === 'E-PET') && /return|交回/i.test(String(p.kind) + String(p.summary)),
+    ),
+  );
+});
+
 test('spawn-hosts: DSH path configurable via env; discoverable candidates', () => {
   const prev = process.env.TEAM_DSH_EXE;
   const fake = path.join(os.tmpdir(), `fake-dsh-${Date.now()}.exe`);

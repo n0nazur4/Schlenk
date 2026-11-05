@@ -146,6 +146,30 @@ export function engageMarkReturned(teamDir, id, { note = '已交回' } = {}) {
   return e;
 }
 
+/**
+ * Consume pet/CLI return receipts: `.team/engagements/<id>/RETURNED.md`
+ * → stamp returnedAt (does not change engage state; deliver/in still explicit).
+ * Safe to call from status --json; idempotent when returnedAt already set.
+ */
+export function consumeReturnMarkers(teamDir, { note = 'RETURNED.md writeback' } = {}) {
+  const data = ensureEngagements(teamDir);
+  let changed = 0;
+  const stamped = [];
+  for (const e of data.items || []) {
+    if (e.returnedAt) continue;
+    if (!['out', 'in_progress', 'delivered'].includes(e.state)) continue;
+    const marker = path.join(teamDir, 'engagements', e.id, 'RETURNED.md');
+    if (!fs.existsSync(marker)) continue;
+    e.returnedAt = new Date().toISOString();
+    e.history = e.history || [];
+    e.history.push({ at: e.returnedAt, state: e.state, note });
+    changed += 1;
+    stamped.push(e.id);
+  }
+  if (changed) saveEngagements(teamDir, data);
+  return { changed, stamped, engagements: data };
+}
+
 export function engageMarkInProgress(teamDir, id) {
   const { data, e } = getEngage(teamDir, id);
   transit(e, 'in_progress', 'vendor working');

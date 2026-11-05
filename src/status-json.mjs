@@ -5,6 +5,7 @@ import { loadBoard } from './board.mjs';
 import { loadLeases, pruneExpired } from './lease.mjs';
 import { loadQueue } from './gate.mjs';
 import { buildTicketPersonQueue } from './router.mjs';
+import { consumeReturnMarkers } from './engage-schema.mjs';
 
 /** Board may use draft|pending_integrate; JSON contract is ready|in_progress|blocked|done|cancelled */
 function mapOrgState(state) {
@@ -49,6 +50,8 @@ export function buildStatusJson(repoRoot, teamDir) {
   const board = loadBoard(teamDir);
   const leases = pruneExpired(loadLeases(teamDir));
   const queue = loadQueue(teamDir);
+  // Pet writes RETURNED.md only; status consumes → returnedAt + personQueue.
+  consumeReturnMarkers(teamDir);
   const engagements = loadEngagements(teamDir);
   const charterPath = path.join(teamDir, 'CHARTER.md');
   let charter = { confirmed: false, title: '', goal: '' };
