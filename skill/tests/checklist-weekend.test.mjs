@@ -231,6 +231,21 @@ test('(e) pet RETURNED.md writeback → status stamps returnedAt + personQueue',
       (p) => (p.engageId === 'E-PET' || p.id === 'E-PET') && /return|交回/i.test(String(p.kind) + String(p.summary)),
     ),
   );
+
+  assert.equal(run(dir, ['engage', 'deliver', '--id', 'E-PET']).status, 0);
+  assert.equal(run(dir, ['engage', 'in', '--id', 'E-PET', '--reject']).status, 0);
+  assert.equal(run(dir, ['engage', 'out', '--id', 'E-PET']).status, 0);
+  for (let check = 0; check < 2; check++) {
+    const redispatched = JSON.parse(run(dir, ['status', '--json']).stdout);
+    assert.equal(redispatched.engagements[0].returnedAt, null);
+    assert.equal(redispatched.personQueue[0].kind, 'engage-out');
+  }
+  fs.writeFileSync(marker, '# 第二次交回\n', 'utf8');
+  const returned = JSON.parse(run(dir, ['status', '--json']).stdout);
+  assert.ok(returned.engagements[0].returnedAt);
+  assert.equal(returned.personQueue[0].kind, 'engage-returned');
+  const repeated = JSON.parse(run(dir, ['status', '--json']).stdout);
+  assert.equal(repeated.engagements[0].returnedAt, returned.engagements[0].returnedAt);
 });
 
 test('spawn-hosts: DSH path configurable via env; discoverable candidates', () => {

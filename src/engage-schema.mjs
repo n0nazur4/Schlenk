@@ -20,6 +20,8 @@ const TRANSITIONS = {
   rejected: ['out'], // re-dispatch
 };
 
+const DISPATCH_NOTE = 'brief written';
+
 export function engagementsPath(teamDir) {
   return path.join(teamDir, 'engagements.json');
 }
@@ -159,7 +161,11 @@ export function consumeReturnMarkers(teamDir, { note = 'RETURNED.md writeback' }
     if (e.returnedAt) continue;
     if (!['out', 'in_progress', 'delivered'].includes(e.state)) continue;
     const marker = path.join(teamDir, 'engagements', e.id, 'RETURNED.md');
-    if (!fs.existsSync(marker)) continue;
+    const receipt = fs.statSync(marker, { throwIfNoEntry: false });
+    if (!receipt?.isFile()) continue;
+    // HANDOFF publication can add another 'out' entry. Use the actual dispatch.
+    const dispatch = e.history?.findLast((entry) => entry.state === 'out' && entry.note === DISPATCH_NOTE);
+    if (dispatch && receipt.mtimeMs < Date.parse(dispatch.at)) continue;
     e.returnedAt = new Date().toISOString();
     e.history = e.history || [];
     e.history.push({ at: e.returnedAt, state: e.state, note });
