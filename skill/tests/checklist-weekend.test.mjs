@@ -284,6 +284,49 @@ test('(e) pet RETURNED.md writeback → status stamps returnedAt + personQueue',
   assert.equal(repeated.engagements[0].returnedAt, returned.engagements[0].returnedAt);
 });
 
+test('T-003: status distinguishes open/working/ready; note keeps stage; done closes', () => {
+  const dir = fixture();
+  const exec = (...args) => run(dir, args);
+  assert.equal(exec('ticket', 'create', '--title', '待办卡', '--goal', 'x').status, 0);
+  assert.equal(exec('ticket', 'create', '--title', '执行卡', '--goal', 'x').status, 0);
+  assert.equal(exec('ticket', 'create', '--title', '待验收卡', '--goal', 'x').status, 0);
+  assert.equal(exec('ticket', 'assign', '--id', 'T-002', '--worker', 'w1').status, 0);
+  assert.equal(exec('ticket', 'report', '--id', 'T-002', '--kind', 'progress', '--summary', '干活中').status, 0);
+  assert.equal(exec('ticket', 'report', '--id', 'T-003', '--kind', 'ready', '--summary', '完工待验收').status, 0);
+
+  const snap = JSON.parse(exec('status', '--json').stdout);
+  assert.equal(snap.ticketSummary.total, 3);
+  assert.equal(snap.ticketSummary.counts.open, 1);
+  assert.equal(snap.ticketSummary.counts.working, 1);
+  assert.equal(snap.ticketSummary.counts.ready, 1);
+  assert.deepEqual(snap.ticketSummary.ids.ready, ['T-003']);
+  assert.equal(snap.ticketSummary.labels.ready, '待验收');
+  const ticketItems = snap.personQueue.filter((p) => p.source === 'ticket');
+  assert.equal(ticketItems.length, 1);
+  assert.equal(ticketItems[0].ticketId, 'T-003');
+
+  const human = exec('status').stdout;
+  assert.match(human, /Tickets: 待办 1 · 执行中 1 · 待验收 1 \(共 3\)/);
+  assert.match(human, /待验收: T-003/);
+
+  // note: append-only addendum must not clobber the stage (Router disclosure case)
+  assert.equal(exec('ticket', 'report', '--id', 'T-003', '--kind', 'note', '--summary', 'Router 披露').status, 0);
+  const afterNote = JSON.parse(exec('status', '--json').stdout);
+  assert.deepEqual(afterNote.ticketSummary.ids.ready, ['T-003']);
+  assert.deepEqual(afterNote.ticketSummary.ids.working, ['T-002']);
+
+  // done: sponsor verdict closes the ticket and leaves personQueue
+  assert.equal(exec('ticket', 'report', '--id', 'T-003', '--kind', 'done', '--summary', '赞助人通过').status, 0);
+  const afterDone = JSON.parse(exec('status', '--json').stdout);
+  assert.equal(afterDone.ticketSummary.counts.done, 1);
+  assert.equal(afterDone.ticketSummary.counts.ready, 0);
+  assert.equal(afterDone.personQueue.filter((p) => p.source === 'ticket').length, 0);
+
+  const humanAfterDone = exec('status').stdout;
+  assert.match(humanAfterDone, /Tickets: 待办 1 · 执行中 1 · 完成 1 \(共 3\)/);
+  assert.doesNotMatch(humanAfterDone, /待验收/);
+});
+
 test('spawn-hosts: DSH path configurable via env; discoverable candidates', () => {
   const prev = process.env.TEAM_DSH_EXE;
   const fake = path.join(os.tmpdir(), `fake-dsh-${Date.now()}.exe`);

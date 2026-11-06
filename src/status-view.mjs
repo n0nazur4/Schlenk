@@ -24,6 +24,14 @@ export function renderHumanStatus(snapshot, { board, teamDir } = {}) {
   const by = {};
   for (const n of snapshot.org) by[n.state] = (by[n.state] || 0) + 1;
   lines.push(`状态计数: ${Object.entries(by).map(([k, v]) => `${k}=${v}`).join(' · ') || '(无)'}`);
+  const ts = snapshot.ticketSummary;
+  if (ts) {
+    const shown = Object.entries(ts.counts).filter(([, v]) => v > 0);
+    lines.push(
+      `Tickets: ${shown.map(([k, v]) => `${ts.labels[k] || k} ${v}`).join(' · ') || '(无)'} (共 ${ts.total})`,
+    );
+    if (ts.ids.ready?.length) lines.push(`  待验收: ${ts.ids.ready.join(', ')}`);
+  }
   lines.push(`合入队列: ${snapshot.integrateQueue.length}`);
   for (const q of snapshot.integrateQueue) {
     lines.push(`  - ${q.nodeId} [${q.state}] gate=${q.gate || '—'}`);

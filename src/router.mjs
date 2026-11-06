@@ -17,6 +17,8 @@ export const REPORT_KINDS = Object.freeze([
   'blocked',
   'failed',
   'dropped',
+  'note',
+  'done',
 ]);
 
 const TICKETS_FILE = 'tickets.json';
@@ -179,7 +181,9 @@ export function reportTicket(td, { ticketId, kind, summary, attention } = {}) {
   else if (kind === 'failed') t.status = 'failed';
   else if (kind === 'dropped') t.status = 'ended';
   else if (kind === 'waiting') t.status = 'waiting';
+  else if (kind === 'done') t.status = 'done';
   else if (kind === 'progress') t.status = t.assignment ? 'working' : 'open';
+  // 'note': append-only addendum (e.g. Router disclosures) — never clobbers the stage.
 
   saveTickets(td, store);
 

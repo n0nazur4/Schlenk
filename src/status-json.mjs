@@ -4,7 +4,7 @@ import path from 'node:path';
 import { loadBoard } from './board.mjs';
 import { loadLeases, pruneExpired } from './lease.mjs';
 import { loadQueue } from './gate.mjs';
-import { buildTicketPersonQueue } from './router.mjs';
+import { buildTicketPersonQueue, loadTickets } from './router.mjs';
 import { consumeReturnMarkers } from './engage-schema.mjs';
 
 /** Board may use draft|pending_integrate; JSON contract is ready|in_progress|blocked|done|cancelled */
@@ -44,6 +44,36 @@ function buildEngagePersonQueue(engagements) {
     });
   }
   return items;
+}
+
+/** T-003: ticket 阶段分组，让待办 / 执行中 / 待验收在状态输出里可区分 */
+const TICKET_STAGE_LABELS = Object.freeze({
+  open: '待办',
+  assigned: '执行中',
+  working: '执行中',
+  waiting: '暂等',
+  ready: '待验收',
+  blocked: '阻塞',
+  failed: '失败',
+  done: '完成',
+  ended: '结束',
+});
+
+export function buildTicketSummary(teamDir) {
+  const store = loadTickets(teamDir);
+  const ids = {};
+  for (const key of Object.keys(TICKET_STAGE_LABELS)) ids[key] = [];
+  for (const t of store.tickets || []) {
+    if (!ids[t.status]) ids[t.status] = [];
+    ids[t.status].push(t.id);
+  }
+  const counts = {};
+  let total = 0;
+  for (const [key, list] of Object.entries(ids)) {
+    counts[key] = list.length;
+    total += list.length;
+  }
+  return { total, counts, ids, labels: { ...TICKET_STAGE_LABELS } };
 }
 
 export function buildStatusJson(repoRoot, teamDir) {
@@ -119,6 +149,8 @@ export function buildStatusJson(repoRoot, teamDir) {
       returnedAt: e.returnedAt || null,
     })),
     needsSponsor,
+    /** T-003: Ticket 阶段汇总（加法字段；桌宠只读 personQueue，语义不变） */
+    ticketSummary: buildTicketSummary(teamDir),
     /** 等人 / 外包中 — ticket + engage 合一摘要（桌宠只读） */
     personQueue,
   };
