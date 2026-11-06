@@ -18,8 +18,8 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 const cli = path.join(root, 'skill', 'scripts', 'team.mjs');
 const handoff = path.join(root, 'adapters', 'aipet', 'handoff.mjs');
 
-function run(cwd, args) {
-  return spawnSync(process.execPath, [cli, ...args], { cwd, encoding: 'utf8', windowsHide: true });
+function run(cwd, args, env = process.env) {
+  return spawnSync(process.execPath, [cli, ...args], { cwd, env, encoding: 'utf8', windowsHide: true });
 }
 
 function fixture() {
@@ -30,6 +30,42 @@ function fixture() {
   assert.equal(run(dir, ['confirm']).status, 0);
   return dir;
 }
+
+test('engage reserves paths before dispatch and can publish a staged handoff', () => {
+  const dir = fixture();
+  const env = { ...process.env, HOME: dir, USERPROFILE: dir };
+  const exec = (...args) => run(dir, args, env);
+  const id = 'E-901';
+  const file = 'src/shared.mjs';
+  const owner = `engage:codex:${id}`;
+  const latest = path.join(dir, '.handoff', 'latest.txt');
+
+  assert.equal(exec('engage', 'new', '--id', id, '--host', 'codex', '--write', file).status, 0);
+  assert.equal(exec('lease-acquire', '--owner', 'worker', '--paths', file).status, 0);
+  assert.equal(exec('engage', 'out', '--id', id, '--live').status, 3);
+  assert.equal(JSON.parse(exec('status', '--json').stdout).engagements[0].state, 'draft');
+  assert.ok(!fs.existsSync(path.join(dir, '.team', 'engagements', id, 'BRIEF.md')));
+  assert.ok(!fs.existsSync(latest));
+
+  assert.equal(exec('lease-release', '--owner', 'worker').status, 0);
+  assert.equal(exec('engage', 'out', '--id', id).status, 0);
+  assert.equal(exec('lease-release', '--owner', owner).status, 0);
+  assert.equal(exec('engage', 'start', '--id', id).status, 3);
+  assert.equal(exec('engage', 'out', '--id', id, '--live').status, 3);
+  assert.ok(!fs.existsSync(latest));
+
+  assert.equal(exec('lease-acquire', '--owner', owner, '--paths', file).status, 0);
+  const handoffDir = path.dirname(latest);
+  fs.writeFileSync(handoffDir, 'block the IPC directory');
+  assert.equal(exec('engage', 'out', '--id', id, '--live').status, 2);
+  assert.equal(JSON.parse(exec('status', '--json').stdout).engagements[0].state, 'out');
+  fs.unlinkSync(handoffDir);
+  const published = exec('engage', 'out', '--id', id, '--live');
+  assert.equal(published.status, 0, published.stderr + published.stdout);
+  assert.ok(JSON.parse(published.stdout).engage.handoffFile);
+  assert.ok(fs.existsSync(latest));
+  assert.equal(exec('engage', 'start', '--id', id).status, 0);
+});
 
 test('(a) ticket create → report attention → ask-sponsor flush', () => {
   const dir = fixture();

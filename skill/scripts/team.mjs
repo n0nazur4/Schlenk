@@ -14,6 +14,8 @@ import {
   ensureEngagements,
   addDraft,
   engageOut,
+  engageLeaseOwner,
+  assertEngageLease,
   engageMarkInProgress,
   engageDeliver,
   engageAccept,
@@ -274,17 +276,15 @@ function cmdEngage(repo, args) {
     if (!id) { console.error('usage: team engage out --id E-001 [--host x] [--write a,b] [--live]'); process.exitCode = 1; return; }
     const host = argVal(rest, '--host') || undefined;
     const writeSet = (argVal(rest, '--write') || argVal(rest, '--write-set') || '').split(',').filter(Boolean);
-    let e = engageOut(td, id, { host, writeSet: writeSet.length ? writeSet : undefined });
-    // lease to vendor side (engage:host)
-    if (e.writeSet?.length) {
-      try {
-        acquire(td, { ownerId: `engage:${e.host}:${e.id}`, paths: e.writeSet, reason: `engage out ${e.id}` });
-      } catch (err) {
-        if (err.code !== 'LEASE_CONFLICT') throw err;
-        console.error('警告: 写集租约冲突，仍已 out；请仲裁后继续');
-      }
-    }
     const live = rest.includes('--live');
+    const { e: existing } = getEngage(td, id);
+    const resume = live && existing.state === 'out' && !existing.handoffFile
+      && (!host || host === existing.host)
+      && (!writeSet.length || JSON.stringify(writeSet) === JSON.stringify(existing.writeSet));
+    let e = resume
+      ? existing
+      : engageOut(td, id, { host, writeSet: writeSet.length ? writeSet : undefined });
+    if (resume) assertEngageLease(td, e);
     const hookRaw = aipetHandoffOut(repo, e, { live });
     let aipetHandoff = null;
     try {
@@ -362,7 +362,7 @@ function cmdEngage(repo, args) {
       return;
     }
     const acc = engageAccept(td, id, { note: 'gate ok' });
-    release(td, `engage:${acc.host}:${acc.id}`);
+    release(td, engageLeaseOwner(acc));
     if (rest.includes('--integrate') && acc.nodeId) {
       enqueue(td, acc.nodeId, gate);
       const item = runHead(td, repo);

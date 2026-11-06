@@ -1,6 +1,7 @@
 /** Engagement protocol — draft→out→in_progress→delivered→accepted|rejected */
 import fs from 'node:fs';
 import path from 'node:path';
+import { acquire, loadLeases, pruneExpired, release } from './lease.mjs';
 
 export const ENGAGE_STATES = [
   'draft',
@@ -102,7 +103,6 @@ export function engageOut(teamDir, id, { host, writeSet, briefDir } = {}) {
   if (writeSet?.length) e.writeSet = writeSet;
   e.handoffVia = 'ai-pet';
   const dir = briefDir || path.join(teamDir, 'engagements', e.id);
-  fs.mkdirSync(dir, { recursive: true });
   const briefPath = path.join(dir, 'BRIEF.md');
   const brief = [
     `# 外包 Brief · ${e.id}`,
@@ -119,13 +119,38 @@ export function engageOut(teamDir, id, { host, writeSet, briefDir } = {}) {
     `经 ai-pet 转接到 **${e.host}**。完成后回传，发包方执行 \`team engage deliver\` / \`team engage in\`。`,
     '',
   ].join('\n');
-  fs.writeFileSync(briefPath, brief, 'utf8');
+  transit(e, 'out', DISPATCH_NOTE);
+  const ownerId = engageLeaseOwner(e);
+  const lease = e.writeSet?.length
+    ? acquire(teamDir, { ownerId, paths: e.writeSet, reason: `engage out ${id}` })
+    : null;
   e.briefPath = briefPath.replace(/\\/g, '/');
   e.returnedAt = null;
   e.handoffFile = null;
-  transit(e, 'out', 'brief written');
-  saveEngagements(teamDir, data);
+  try {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(briefPath, brief, 'utf8');
+    saveEngagements(teamDir, data);
+  } catch (error) {
+    if (lease) release(teamDir, ownerId, lease.id);
+    throw error;
+  }
   return e;
+}
+
+export function engageLeaseOwner(e) {
+  return `engage:${e.host}:${e.id}`;
+}
+
+export function assertEngageLease(teamDir, e) {
+  if (!e.writeSet?.length) return;
+  const { leases } = pruneExpired(loadLeases(teamDir));
+  const held = new Set(leases
+    .filter((lease) => lease.ownerId === engageLeaseOwner(e))
+    .flatMap((lease) => lease.paths));
+  if (e.writeSet.some((file) => !held.has(file))) {
+    throw Object.assign(new Error(`missing active lease for engage ${e.id}`), { code: 'LEASE_CONFLICT' });
+  }
 }
 
 /** After live HANDOFF succeeds: stamp file path so engage state matches IPC. */
@@ -179,6 +204,7 @@ export function consumeReturnMarkers(teamDir, { note = 'RETURNED.md writeback' }
 export function engageMarkInProgress(teamDir, id) {
   const { data, e } = getEngage(teamDir, id);
   transit(e, 'in_progress', 'vendor working');
+  assertEngageLease(teamDir, e);
   saveEngagements(teamDir, data);
   return e;
 }

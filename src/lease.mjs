@@ -74,8 +74,8 @@ export function acquire(teamDir, { ownerId, paths, reason, ttlMs = 30 * 60 * 100
   return lease;
 }
 
-export function release(teamDir, ownerId) {
+export function release(teamDir, ownerId, leaseId) {
   const data = loadLeases(teamDir);
-  data.leases = data.leases.filter((l) => l.ownerId !== ownerId);
+  data.leases = data.leases.filter((l) => l.ownerId !== ownerId || (leaseId && l.id !== leaseId));
   saveLeases(teamDir, data);
 }
