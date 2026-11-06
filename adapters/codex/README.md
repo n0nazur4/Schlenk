@@ -1,26 +1,43 @@
-# Codex 适配
+# 给 Codex 的交接说明
 
-## 一分钟接入
+`project-team-pm` 提供 CLI，产品仓的 `.team/` 保存协作状态。Cursor Project 的调研和周末清单可以按需查阅。桌宠负责通知和记录「已交回」。
+
+## 接入
+
+在本机的 PowerShell 安装 CLI，再给实际产品仓写入 [AGENTS 片段](AGENTS.snippet.md)。
 
 ```powershell
-# A) 往产品仓写入说明块
-node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host codex --repo <产品仓>
+$pm = 'D:\01_Projects\Active\project-team-pm'
+Push-Location $pm
+npm link
+Pop-Location
 
-# B) 部署可被宿主扫描的技能（junction → 本仓 skill/）
-node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host codex --skill
+Set-Location 'D:\path\to\product'
+node "$pm\adapters\_install.mjs" --host codex --repo (Get-Location).Path
+team status --json
 ```
 
-技能目录：`%USERPROFILE%\.codex\skills\project-team`（新会话扫描）。也可只靠 `AGENTS.md` + CLI。
+Codex 技能目录为 `%USERPROFILE%\.codex\skills\project-team`。首次安装可运行 `node "$pm\adapters\_install.mjs" --host codex --skill`。已有指向源码 `skill/` 的 junction 时，新会话会直接读取该目录。开工先读 [UNIVERSAL.md](../../skill/UNIVERSAL.md) 和 [SKILL.md](../../skill/SKILL.md)。
 
-## Manager / 执行者
+## 从 Cursor 接手已有项目
 
-1. Manager：工作区 = 产品仓根；读 `.team/MANAGER.md`；`node .team/tools/team.mjs status` / `doctor`。
-2. 派单：`dispatch --id T-00x` → 用输出的 cwd + `.team/local/sessions/T-00x.md` 开执行会话。
-3. 可选：`node .../services/manager-daemon.mjs start --cwd <产品仓>`。
+1. 确认任务对应的产品仓和分支，再在仓根运行 `team status --json` 与 `team ticket list`。以输出的 `repo.root`、现有 Ticket、`leases`、`engagements` 和 `personQueue` 核对交接。接手已有仓时沿用其 `.team/`；若仓里找不到应有的状态，先核对路径和分支。
+2. 用 Cursor 项目记录补齐背景、验收条件和证据。MMW 是原看板编号，可记在本地 Ticket 的目标或报告里，便于追溯。只为未完成且本地没有对应卡片的工作建 Ticket。已完成的交回写回、收件箱节流和目录清理保留为历史证据。
+3. 同一任务由一个 Router 派发。切换前核对旧 Worker、关联 PR 和租约；如果仍在执行，先交回，或让它沿原路径完成，再由 Codex 接后续工作。接手时把任务名称、Ticket、实际仓根、分支、写集和验收条件交给 Worker。
 
-## 控制面真相
+## 本仓派工
 
-永远是产品仓 `.team/` + CLI；本适配只解决「怎么开会话 / 怎么找到技能」。  
-源仓：`D:/01_Projects/Active/project-team-pm`。
+新目标仓用 `team init` 初始化。需要建立项目章程时，Router 用 `team plan "目标"` 生成计划，获赞助人确认后运行 `team confirm`。Router 用 `team ticket create --title "任务" --goal "验收条件"` 建卡，拿到实际 ID 后用 `team ticket assign --id T-001 --worker w1 --session "实现任务名"` 记录分派，再把工作包交给实际的 Worker 会话。
 
-CLI 别名示例：`function team { node .\.team\tools\team.mjs @args }`
+Worker 在修改前执行 `team lease-acquire --owner w1:T-001 --paths src/example.mjs`，在写集内工作，完成后用 `team ticket report --id T-001 --kind ready --summary "改动和验证结果"` 回报并释放租约 `team lease-release --owner w1:T-001`。需要拍板时，用 `--kind blocked --attention "待决事项"` 报告，由 Router 运行 `team ticket ask-sponsor`。
+
+默认串行。并行时先确认写集互斥，每个 Worker 用独立 worktree 改代码，Ticket 和租约命令从保存权威 `.team/` 的原仓根执行。恢复工作前核对 `expiresAt`；租约已过期时先重新取得覆盖写集的租约。Router 用 `team ticket ask-sponsor --peek --json` 预览待决项，在实际向赞助人汇报时再执行正式汇总。
+
+## 跨工具交接
+
+1. 发包方执行 `team engage new --title "任务" --host codex --write src/example.mjs`。使用返回的 ID 执行 `team engage out --id E-001 --live --host codex`。
+2. 接包方读取 HANDOFF 指向的 BRIEF，在目标仓用 `team status --json` 核对写集及 `engage:codex:E-001` 租约，再执行 `team engage start --id E-001`。出站若遇到租约冲突，卡片保留原状态，由 Router 解决冲突后重试。
+3. 交回时在桌宠点「已交回」或执行 `team engage returned --id E-001`。桌宠写入回执，发包方在原仓运行 `team status --json` 消费回执，核对 `returnedAt` 和 `personQueue` 中的 `engage-returned`。进度以 CLI 为准，桌宠通知按 engage 合并，只提示派出、交回和阶段变化。
+4. 发包方核对提交或 PR、写集与验证结果，执行 `team engage deliver --id E-001 --note "提交或 PR、改动和验证结果"`，再运行 `team engage in --id E-001 --gate "npm test"`，门禁换成产品仓的实际验证命令。验收和 Git 合入分别核对，`accepted` 只表示外包卡通过验收。
+
+若 `out --live` 报 HANDOFF 文件缺失，先检查 `team status --json`。卡片处于 `out` 且没有 `handoffFile` 时，修好桌宠转接后可用相同参数重试。CLI 会先校验已有租约，再补发 HANDOFF。

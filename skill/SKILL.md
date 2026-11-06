@@ -5,7 +5,7 @@ description: 跨工具项目管理：Ticket Router 主路径、看板底盘、�
 
 # project-team 操作手册
 
-你只当**赞助人**。控制面真相在 `.team/`。
+先读 [跨宿主行为契约](UNIVERSAL.md)。用户是赞助人，Agent 按分工担任 Router 或 Worker。控制面真相在目标仓的 `.team/`。
 
 ## 主路径（对外只推这一条）
 

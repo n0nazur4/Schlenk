@@ -1,8 +1,5 @@
-## project-team-pm（Codex 适配）
+## project-team-pm（Codex）
 
-- 控制面：`.team/` + `node .team/tools/team.mjs`（源仓 `D:/01_Projects/Active/project-team-pm`）
-- Manager：读 `.team/MANAGER.md`；Worker：单任务 worktree，写集外禁止
-- 并行：每个 dispatch 的 worktree 开独立 Codex thread；首条消息贴 `sessions/T-00x.md`
-- 决策写 `.team/DECISIONS.md`
-- 安装：`node <pm>/adapters/_install.mjs --host codex --repo <仓> [--skill]`
-  （`--skill` → `~/.codex/skills/project-team`）
+- 开工先读 `D:/01_Projects/Active/project-team-pm/skill/UNIVERSAL.md` 和同目录的 `SKILL.md`。在目标仓根运行 `team status --json`，核对 `repo.root`，按需读取该仓的 `.team/` 和任务简报。接手旧任务先核对现有 Ticket、Worker 和交付证据。
+- 每个会话只当 Router 或被指派的 Worker。Worker 用 `team ticket report` 上报，需赞助人拍板时附 `--attention`，由 Router 用 `team ticket ask-sponsor` 汇总。
+- 写文件前用 `team lease-acquire` 取得覆盖写集的租约，接外包时核验已有 engage 租约。缺租约、已过期或有冲突就停写。Ticket、租约和 engage 状态统一从保存 `.team/` 的仓根通过 `team` CLI 更新。
