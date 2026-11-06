@@ -45,6 +45,29 @@ test('takeover pintu: L1+4 L2 + sessions.json', () => {
   assert.equal(r.status, 0, r.stderr + r.stdout);
 });
 
+test('takeover studyflow: L1+5 L2 (web/server/android/connectors/deploy)', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'team-phase-c-sf-'));
+  fs.mkdirSync(path.join(dir, '.git'));
+  for (const p of ['src', 'server', 'android', 'chaoxing-connector', 'school-connector', 'deploy']) {
+    fs.mkdirSync(path.join(dir, p), { recursive: true });
+  }
+  assert.equal(run(dir, ['init']).status, 0);
+  const r = run(dir, ['plan', '--mode', 'takeover', '--template', 'studyflow']);
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  const board = JSON.parse(fs.readFileSync(path.join(dir, '.team', 'board.json'), 'utf8'));
+  const titles = board.nodes.map((n) => n.title);
+  assert.ok(titles.includes('决策者'));
+  for (const t of ['网页前端', '服务与同步', '安卓小组件', '教务与学习通连接器', '部署与发布']) {
+    assert.ok(titles.includes(t), `missing ${t}`);
+  }
+  assert.equal(board.nodes.filter((n) => n.role === 'L2_workstream').length, 5);
+  const sess = JSON.parse(fs.readFileSync(path.join(dir, '.team', 'sessions.json'), 'utf8'));
+  assert.ok(sess.sessions.some((s) => s.label === '网页前端'));
+  const ws = board.nodes.find((n) => n.id === 'ws-server');
+  assert.deepEqual(ws.writeSet, ['server/**', 'start.mjs']);
+  assert.equal(run(dir, ['takeover', 'studyflow', '--goal', 'optimize']).status, 0);
+});
+
 test('lease: overlapping write-sets conflict; disjoint parallel ok', () => {
   const dir = fixture();
   assert.equal(run(dir, ['init']).status, 0);

@@ -34,6 +34,43 @@ export const TEMPLATES = {
       },
     ],
   },
+  studyflow: {
+    id: 'studyflow',
+    title: 'studyflow 能力线接管',
+    defaultGoal: '优化 StudyFlow：按能力线切开并行推进',
+    workstreams: [
+      {
+        id: 'ws-web',
+        title: '网页前端',
+        role: 'L2_workstream',
+        writeSet: ['src/**', 'index.html', 'vite.config.js'],
+      },
+      {
+        id: 'ws-server',
+        title: '服务与同步',
+        role: 'L2_workstream',
+        writeSet: ['server/**', 'start.mjs'],
+      },
+      {
+        id: 'ws-android',
+        title: '安卓小组件',
+        role: 'L2_workstream',
+        writeSet: ['android/**'],
+      },
+      {
+        id: 'ws-connectors',
+        title: '教务与学习通连接器',
+        role: 'L2_workstream',
+        writeSet: ['chaoxing-connector/**', 'school-connector/**'],
+      },
+      {
+        id: 'ws-deploy',
+        title: '部署与发布',
+        role: 'L2_workstream',
+        writeSet: ['deploy/**', 'DEPLOYMENT.md'],
+      },
+    ],
+  },
 };
 
 export function listTemplates() {
