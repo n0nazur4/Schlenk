@@ -8,6 +8,7 @@
     "node": ">=20"
   },
   "bin": {
+    "team": "./bin/team.mjs",
     "project-team": "./bin/team.mjs",
     "team-pm": "./bin/team.mjs"
   },
