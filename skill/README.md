@@ -1,9 +1,20 @@
-# project-team
+# pm skill（`/pm`）
 
 > 跨工具控制面：Ticket Router 主路径；board 为组织/租约底盘；外包走 engage + ai-pet 转接。
 
-**控制面独立仓：** `D:/01_Projects/Active/project-team-pm`（本目录即该仓的 `skill/`）。  
+**Slash 入口：** 装好后对 AI 说 `/pm 接管这个项目：…`。操作卡见 [SKILL.md](SKILL.md)；完整契约见 [UNIVERSAL.md](UNIVERSAL.md)。
+
+**控制面独立仓：** `D:/01_Projects/Active/project-team-pm`（本目录即该仓的 `skill/`，安装名 `pm`）。  
 跨工具适配、Manager 守护见仓根 `README.md` / `adapters/` / `services/`。
+
+## 安装（推荐）
+
+```bash
+npm run install:pm
+# 等价：node adapters/_install.mjs --skill pm
+```
+
+把本目录 junction/symlink 到宿主 skills 路径（文件夹名 `pm`）：Cursor `~/.cursor/skills/pm`、Codex `~/.codex/skills/pm`、DSH `~/.dsh/skills/pm` 等。通用做法：链到该工具自己的 skills 目录即可。
 
 ## 主路径与外包纪律（必读）
 
@@ -25,14 +36,13 @@
 
 不依赖第三方包，不联网；Node ≥ 20。
 
-## 安装
+## 安装（旧 Copy-Item 路径，仅作参考）
 
-源文件在 `lab/skills/project-team/`，部署到全局技能目录：
+推荐改用仓根 `npm run install:pm`。若需手动：
 
 ```powershell
-Copy-Item -Recurse -Force `
-  "D:\01_Projects\Active\dsh\lab\skills\project-team" `
-  "$env:USERPROFILE\.dsh\skills\project-team"
+# 示例：把本 skill 目录链到 DSH（目录名 pm）
+cmd /c mklink /J "$env:USERPROFILE\.dsh\skills\pm" "D:\01_Projects\Active\project-team-pm\skill"
 ```
 
 技能在**新会话**启动时被扫描；当前会话不会热加载。
@@ -138,11 +148,11 @@ node --test tests/team.test.mjs
 node .team/tools/team.mjs init --tools-only   # 从技能目录刷新 CLI/模板
 ```
 
-技能自身更新：改 `lab/skills/project-team/`，再重新部署到 `~/.dsh/skills/`。
+技能自身更新：改本仓 `skill/`，再 `npm run install:pm`（或重链到各宿主 `skills/pm`）。
 
 ## 相关文件
 
-- `SKILL.md`：触发与操作手册
+- `SKILL.md`：`/pm` 短操作卡（frontmatter name `pm`）
 - `references/`：需求深拆、拆分、派单、冲突、变更、验收
 - `templates/`：协议、任务书、CR、ADR、ARB、会话简报
 - `scripts/team.mjs`：CLI（init 时复制到项目）

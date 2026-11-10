@@ -24,8 +24,12 @@ function fixture() {
   return dir;
 }
 
-test('dshWorkspaceKey encodes drive path like ~/.dsh/sessions', () => {
-  assert.equal(dshWorkspaceKey('D:\\01_Projects\\Active\\ai-pet'), '--D-01_Projects-Active-ai-pet--');
+test('dshWorkspaceKey encodes path like ~/.dsh/sessions', () => {
+  if (process.platform === 'win32') {
+    assert.equal(dshWorkspaceKey('D:\\01_Projects\\Active\\demo-repo'), '--D-01_Projects-Active-demo-repo--');
+  } else {
+    assert.equal(dshWorkspaceKey('/tmp/demo-repo'), '--tmp-demo-repo--');
+  }
 });
 
 test('sessions open --dry-run materializes packs + registry (no spawn)', () => {

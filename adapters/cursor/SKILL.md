@@ -1,11 +1,11 @@
 ---
-name: project-team
-description: 跨工具项目管理（Cursor 薄适配）。自举 init/plan/status/run；看板+租约+合入。Use when 新建工程、开工、plan、status、team run。
+name: pm
+description: 跨工具 PM（Cursor 薄适配，触发 /pm）。自举 init/plan/status/run；看板+租约+合入。用户说 /pm 或「接管项目」时启用。
 ---
 
-# project-team · Cursor
+# /pm · Cursor
 
-你在 Cursor 里只当赞助人的执行面；真相在产品仓 `.team/`。
+你在 Cursor 里只当赞助人的执行面；真相在产品仓 `.team/`。完整操作卡见仓内 `skill/SKILL.md`。
 
 ## 自举
 

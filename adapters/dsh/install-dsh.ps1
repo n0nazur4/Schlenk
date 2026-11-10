@@ -1,7 +1,7 @@
-# Install project-team skill into DeepSeek Harness (Windows)
+# Install pm skill into DeepSeek Harness (Windows)
 param(
   [string]$Repo = "D:\01_Projects\Active\project-team-pm",
-  [string]$SkillLink = "$env:USERPROFILE\.dsh\skills\project-team"
+  [string]$SkillLink = "$env:USERPROFILE\.dsh\skills\pm"
 )
 $ErrorActionPreference = "Stop"
 $target = Join-Path $Repo "skill"

@@ -7,4 +7,4 @@
 - 修改文件前必须有覆盖写集的有效租约。普通 Ticket 使用 `team lease-acquire`，结束后使用 `team lease-release`。接包方核验已有的 engage 租约。缺失、过期或冲突时停写。默认串行，写集互斥才并行。
 - 外包交接使用 `team engage`。桌宠负责展示通知和记录「已交回」回执，发包方通过 `team status --json` 消费回执，再经 `engage deliver` 和 `engage in --gate` 验收。
 
-常用命令见 [SKILL.md](SKILL.md)，Codex 接手流程见 [Codex 交接说明](../adapters/codex/README.md)。
+Slash 入口与最小命令卡见 [SKILL.md](SKILL.md)（name `pm`，触发 `/pm`）。Codex 接手流程见 [Codex 交接说明](../adapters/codex/README.md)。

@@ -1,0 +1,53 @@
+/**
+ * pm skill install: --skill pm links skill/ as <skillsDir>/pm
+ */
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const install = path.join(root, 'adapters', '_install.mjs');
+const skillSrc = path.join(root, 'skill');
+
+test('SKILL.md frontmatter is name pm with /pm trigger text', () => {
+  const md = fs.readFileSync(path.join(skillSrc, 'SKILL.md'), 'utf8');
+  assert.match(md, /^---\r?\nname:\s*pm\r?\n/m);
+  assert.match(md, /\/pm/);
+  assert.match(md, /init/);
+  assert.match(md, /ask-sponsor/);
+  assert.match(md, /lease-acquire/);
+  assert.match(md, /engage/);
+});
+
+test('_install.mjs --skill pm links into host skills dir', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-skill-home-'));
+  const fakeSkills = path.join(home, '.cursor', 'skills');
+  fs.mkdirSync(fakeSkills, { recursive: true });
+  const r = spawnSync(process.execPath, [install, '--host', 'cursor', '--skill', 'pm'], {
+    encoding: 'utf8',
+    env: { ...process.env, HOME: home, USERPROFILE: home },
+  });
+  assert.equal(r.status, 0, r.stderr || r.stdout);
+  const dest = path.join(fakeSkills, 'pm');
+  assert.ok(fs.existsSync(dest), `missing ${dest}`);
+  const st = fs.lstatSync(dest);
+  assert.ok(st.isSymbolicLink() || st.isDirectory());
+  assert.ok(fs.existsSync(path.join(dest, 'SKILL.md')));
+  assert.ok(fs.existsSync(path.join(dest, 'UNIVERSAL.md')));
+});
+
+test('_install.mjs --skill alone (no host) exits 0 and accepts pm', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-skill-all-'));
+  const r = spawnSync(process.execPath, [install, '--skill', 'pm'], {
+    encoding: 'utf8',
+    env: { ...process.env, HOME: home, USERPROFILE: home },
+  });
+  assert.equal(r.status, 0, r.stderr || r.stdout);
+  assert.ok(fs.existsSync(path.join(home, '.cursor', 'skills', 'pm')));
+  assert.ok(fs.existsSync(path.join(home, '.codex', 'skills', 'pm')));
+  assert.ok(fs.existsSync(path.join(home, '.dsh', 'skills', 'pm')));
+});

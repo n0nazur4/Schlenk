@@ -17,7 +17,7 @@ node "$pm\adapters\_install.mjs" --host codex --repo (Get-Location).Path
 team status --json
 ```
 
-Codex 技能目录为 `%USERPROFILE%\.codex\skills\project-team`。首次安装可运行 `node "$pm\adapters\_install.mjs" --host codex --skill`。已有指向源码 `skill/` 的 junction 时，新会话会直接读取该目录。开工先读 [UNIVERSAL.md](../../skill/UNIVERSAL.md) 和 [SKILL.md](../../skill/SKILL.md)。
+Codex 技能目录为 `%USERPROFILE%\.codex\skills\pm`（slash：`/pm`）。首次安装可运行 `npm run install:pm` 或 `node "$pm\adapters\_install.mjs" --host codex --skill pm`。已有指向源码 `skill/` 的 junction 时，新会话会直接读取该目录。开工先读 [UNIVERSAL.md](../../skill/UNIVERSAL.md) 和 [SKILL.md](../../skill/SKILL.md)。
 
 ## 从 Cursor 接手已有项目
 

@@ -9,10 +9,11 @@ powershell -ExecutionPolicy Bypass -File D:\01_Projects\Active\project-team-pm\a
 等价：
 
 ```powershell
-node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host dsh --skill
+node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host dsh --skill pm
+# 或一次装全宿主：npm run install:pm
 ```
 
-期望：`%USERPROFILE%\.dsh\skills\project-team` → `project-team-pm\skill`
+期望：`%USERPROFILE%\.dsh\skills\pm` → `project-team-pm\skill`
 
 ## 会话命名与降级（正式路径）
 
