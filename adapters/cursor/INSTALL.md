@@ -5,11 +5,13 @@
 ## 一键
 
 ```powershell
-# skill junction → %USERPROFILE%\.cursor\skills\project-team
+# skill junction → %USERPROFILE%\.cursor\skills\pm（触发 /pm）
+npm run install:pm
+# 或仅 Cursor：
 powershell -ExecutionPolicy Bypass -File D:\01_Projects\Active\project-team-pm\adapters\cursor\install-cursor.ps1
 
 # 可选：写入产品仓 AGENTS.md 块
-node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host cursor --repo <产品仓> --skill
+node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host cursor --repo <产品仓> --skill pm
 ```
 
 ## 自举（agent 必遵）

@@ -3,8 +3,9 @@
  * Install host adapter block and/or skill package.
  *
  *   node adapters/_install.mjs --host <host> --repo <product-repo>
- *   node adapters/_install.mjs --host <host> --skill          # deploy skill into host skills dir
- *   node adapters/_install.mjs --host <host> --repo <r> --skill
+ *   node adapters/_install.mjs --host <host> --skill [pm|project-team]
+ *   node adapters/_install.mjs --skill pm                 # link pm into all known host skills dirs
+ *   node adapters/_install.mjs --host <host> --repo <r> --skill pm
  *
  * Hosts: generic | cursor | codex | claude-code | zcode | dsh
  */
@@ -17,6 +18,8 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pmRoot = path.resolve(here, '..');
 const skillSrc = path.join(pmRoot, 'skill');
+const DEFAULT_SKILL = 'pm';
+const SKILL_ALIASES = new Set(['pm', 'project-team']);
 
 function parseArgs(argv) {
   const out = { _: [] };
@@ -65,6 +68,19 @@ const HOSTS = {
   },
 };
 
+function usage() {
+  console.error(`Usage:
+  node adapters/_install.mjs --skill pm
+  node adapters/_install.mjs --host <${Object.keys(HOSTS).join('|')}> [--repo <path>] [--skill [pm|project-team]]`);
+}
+
+function resolveSkillName(raw) {
+  if (raw === true || raw === undefined) return DEFAULT_SKILL;
+  if (typeof raw === 'string' && SKILL_ALIASES.has(raw)) return raw;
+  console.error(`Unknown skill name: ${raw} (expected pm|project-team)`);
+  process.exit(2);
+}
+
 function writeSnippet(host, repo) {
   const conf = HOSTS[host];
   const snippetPath = path.join(here, conf.snippet);
@@ -83,20 +99,11 @@ function writeSnippet(host, repo) {
   console.log(`[adapters] wrote ${host} block → ${target}`);
 }
 
-function deploySkill(host) {
-  const conf = HOSTS[host];
-  if (!conf.skillsDir) {
-    console.log(`[adapters] ${host}: no global skills dir (CLI-only); skip --skill`);
-    return null;
-  }
-  const root = conf.skillsDir();
-  fs.mkdirSync(root, { recursive: true });
-  const dest = path.join(root, 'project-team');
+function linkSkillDir(dest) {
   if (fs.existsSync(dest)) {
     try {
       const st = fs.lstatSync(dest);
       if (st.isSymbolicLink() || (process.platform === 'win32' && st.isDirectory())) {
-        // replace junction/symlink
         if (process.platform === 'win32') {
           spawnSync('cmd', ['/c', 'rmdir', dest], { stdio: 'inherit', windowsHide: true });
         } else {
@@ -123,17 +130,51 @@ function deploySkill(host) {
   return dest;
 }
 
+function deploySkill(host, skillName = DEFAULT_SKILL) {
+  const conf = HOSTS[host];
+  if (!conf.skillsDir) {
+    console.log(`[adapters] ${host}: no global skills dir (CLI-only); skip --skill`);
+    return null;
+  }
+  const root = conf.skillsDir();
+  fs.mkdirSync(root, { recursive: true });
+  const dest = path.join(root, skillName);
+  return linkSkillDir(dest);
+}
+
+function deploySkillAllHosts(skillName) {
+  const linked = [];
+  for (const host of Object.keys(HOSTS)) {
+    const dest = deploySkill(host, skillName);
+    if (dest) linked.push(dest);
+  }
+  return linked;
+}
+
 const opts = parseArgs(process.argv.slice(2));
-const host = opts.host || opts._[0];
-if (!host || !HOSTS[host]) {
-  console.error(`Usage: node adapters/_install.mjs --host <${Object.keys(HOSTS).join('|')}> [--repo <path>] [--skill]`);
-  process.exit(2);
-}
-const wantSkill = opts.skill === true;
+const host = opts.host || (opts._[0] && HOSTS[opts._[0]] ? opts._[0] : undefined);
+const wantSkill = opts.skill !== undefined;
+const skillName = wantSkill ? resolveSkillName(opts.skill) : DEFAULT_SKILL;
 const wantRepo = opts.repo || opts._[1];
+
 if (!wantSkill && !wantRepo) {
-  console.error('Provide --repo <product> and/or --skill');
+  usage();
+  console.error('Provide --repo <product> and/or --skill [pm]');
   process.exit(2);
 }
+
+if (wantRepo && !host) {
+  usage();
+  console.error('--repo requires --host');
+  process.exit(2);
+}
+
 if (wantRepo) writeSnippet(host, path.resolve(wantRepo));
-if (wantSkill) deploySkill(host);
+
+if (wantSkill) {
+  if (host) {
+    deploySkill(host, skillName);
+  } else {
+    deploySkillAllHosts(skillName);
+  }
+}

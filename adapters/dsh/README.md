@@ -1,7 +1,7 @@
 # DSH 适配（Phase B + E + F）
 
 - 安装：`INSTALL.md` / `install-dsh.ps1`
-- Skill 行为：仓库 `skill/SKILL.md`（经 junction 进 `~/.dsh/skills/project-team`）
+- Skill 行为：仓库 `skill/SKILL.md`（name `pm` / `/pm`；经 junction 进 `~/.dsh/skills/pm`）
 - 会话清单：产品仓 `.team/sessions.json`（由 CLI 生成）
 
 ## 原生子会话 API（探查结论 · Phase E）

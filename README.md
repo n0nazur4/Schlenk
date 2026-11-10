@@ -4,9 +4,18 @@
 
 赞助人 → 项目经理(L1) → 能力线(L2) → 执行(L3)。真相在 `.team/` 状态机；路径租约先于并行目录。
 
+## 一句话入口（装好后）
+
+```text
+/pm 接管这个项目：<目标或仓路径>
+```
+
+装好 `pm` skill 后，对任何已接入的 AI 说上面这句即可接管，不必再粘长说明。
+
 ## 快速开始
 
 ```bash
+npm run install:pm           # 把 skill/ 链到 Cursor / Codex / DSH / Claude / Zcode 的 skills 目录（名 pm）
 node bin/team.mjs init
 node bin/team.mjs plan "做一个 demo"
 node bin/team.mjs confirm
@@ -14,11 +23,31 @@ node bin/team.mjs status --json
 npm test
 ```
 
-安装宿主适配：
+### 安装 pm skill
+
+```bash
+npm run install:pm
+# 等价
+node adapters/_install.mjs --skill pm
+# 单宿主
+node adapters/_install.mjs --host cursor --skill pm
+```
+
+期望 junction（本机示例根目录 `D:\01_Projects\Active\project-team-pm`）：
+
+| 宿主 | skills 路径 |
+|---|---|
+| Cursor Agent Skills | `~/.cursor/skills/pm` → 仓内 `skill/` |
+| Codex | `~/.codex/skills/pm` |
+| DSH | `~/.dsh/skills/pm` |
+| Claude Code | `~/.claude/skills/pm` |
+| Zcode | `~/.zcode/skills/pm` |
+| 通用 | 把仓内 `skill/` 目录 junction/symlink 到该工具的 skills 路径，文件夹名用 `pm` |
+
+旧入口仍可用：
 
 ```powershell
 npm run install:dsh          # DSH skill junction
-# Cursor 薄适配
 powershell -File adapters/cursor/install-cursor.ps1
 ```
 

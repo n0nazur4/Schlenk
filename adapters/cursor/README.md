@@ -13,7 +13,8 @@ powershell -ExecutionPolicy Bypass -File D:\01_Projects\Active\project-team-pm\a
 node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host cursor --repo <产品仓>
 
 # B) 技能 junction → %USERPROFILE%\.cursor\skills\project-team
-node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host cursor --skill
+node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host cursor --skill pm
+# 或：npm run install:pm
 ```
 
 ## 分会话材料（本目录）

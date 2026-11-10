@@ -7,7 +7,8 @@
 node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host claude-code --repo <产品仓>
 
 # B) 部署可被宿主扫描的技能（junction → 本仓 skill/）
-node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host claude-code --skill
+node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host claude-code --skill pm
+# 或：npm run install:pm
 ```
 
 技能目录：`%USERPROFILE%\.claude\skills\project-team`。项目说明写入 `CLAUDE.md`。

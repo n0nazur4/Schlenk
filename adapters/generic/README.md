@@ -7,7 +7,8 @@
 node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host generic --repo <产品仓>
 
 # B) 部署可被宿主扫描的技能（junction → 本仓 skill/）
-node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host generic --skill
+node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host generic --skill pm
+# generic 无全局 skills 目录；全宿主装 skill：npm run install:pm
 ```
 
 无全局技能目录；任意能跑 Node ≥ 20 的 Agent 直接调 CLI。

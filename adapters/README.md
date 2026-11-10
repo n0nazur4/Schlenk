@@ -2,20 +2,28 @@
 
 控制面真相：**仓内 `.team/` + `team.mjs`**。适配层只回答「在这个 AI 工具里怎么开 Manager / 扇出执行 / 找到技能」。
 
-| 适配 | 安装入口 | 技能目录（`--skill`） |
+| 适配 | 安装入口 | 技能目录（`--skill pm`） |
 |---|---|---|
 | generic | `_install.mjs --host generic --repo <仓>` | （无，CLI-only） |
-| cursor | `--host cursor --repo <仓>` / `--skill` | `~/.cursor/skills/project-team` |
-| codex | `--host codex --repo <仓>` / `--skill` | `~/.codex/skills/project-team` |
-| claude-code | `--host claude-code --repo <仓>`（写 `CLAUDE.md`）/ `--skill` | `~/.claude/skills/project-team` |
-| zcode | `--host zcode --repo <仓>` / `--skill` | `~/.zcode/skills/project-team` |
-| dsh | `--host dsh --repo <仓>` / `--skill` | `~/.dsh/skills/project-team` |
+| cursor | `--host cursor --repo <仓>` / `--skill pm` | `~/.cursor/skills/pm` |
+| codex | `--host codex --repo <仓>` / `--skill pm` | `~/.codex/skills/pm` |
+| claude-code | `--host claude-code --repo <仓>`（写 `CLAUDE.md`）/ `--skill pm` | `~/.claude/skills/pm` |
+| zcode | `--host zcode --repo <仓>` / `--skill pm` | `~/.zcode/skills/pm` |
+| dsh | `--host dsh --repo <仓>` / `--skill pm` | `~/.dsh/skills/pm` |
 
 ```powershell
-node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host codex --repo D:\path\to\product --skill
+# 一次装到所有已知宿主 skills 目录（推荐）
+npm run install:pm
+# 或
+node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --skill pm
+
+# 单宿主 + 写入产品仓 AGENTS 块
+node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host codex --repo D:\path\to\product --skill pm
 ```
 
-每个宿主目录含：`README.md`（最短使用说明）+ snippet（写入产品仓）。技能本体统一为仓根 `skill/`（junction，改一处全局生效）。
+装好后用户一句话：`/pm 接管这个项目：…`
+
+每个宿主目录含：`README.md`（最短使用说明）+ snippet（写入产品仓）。技能本体统一为仓根 `skill/`（文件夹名 `pm`，junction，改一处全局生效）。通用工具：把 `skill/` 链到该工具的 skills 路径即可。
 
 ## 统一契约
 
