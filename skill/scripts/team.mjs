@@ -38,6 +38,7 @@ import {
   askSponsor,
   REPORT_KINDS,
 } from '../../src/router.mjs';
+import { dispatchTicket } from '../../src/ticket-dispatch.mjs';
 import { spawnSync } from 'node:child_process';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -87,7 +88,7 @@ function usage() {
                            # 物化工作包 + 拉宿主窗口（非「已建 DSH 子会话」）
   add --id <id> --title <t> --role L2_workstream|L3_executor --parent <id> [--write a,b]
   engage new|out|deliver|in|list|start|returned
-  ticket create|list|assign|report|ask-sponsor
+  ticket create|list|assign|report|ask-sponsor|dispatch
   parallel plan|arrange [--base dir] [--no-worktree] [--nodes a,b]
 `);
 }
@@ -125,6 +126,25 @@ function cmdTicket(repo, args) {
     console.log(JSON.stringify(ticket, null, 2));
     return;
   }
+  if (sub === 'dispatch') {
+    // Router one-shot: create + assign + materialize named Worker + handoff.
+    const paths = (argVal(args, '--paths') || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const proof = dispatchTicket(repo, td, {
+      title: argVal(args, '--title'),
+      goal: argVal(args, '--goal') || '',
+      worker: argVal(args, '--worker') || undefined,
+      session: argVal(args, '--session') || undefined,
+      host: argVal(args, '--host') || 'generic',
+      parent: argVal(args, '--parent') || 'pm',
+      paths,
+      ticketId: argVal(args, '--id') || undefined,
+      dryRun: args.includes('--dry-run'),
+      spawn: !args.includes('--no-spawn'),
+    });
+    console.log(JSON.stringify(proof, null, 2));
+    if (!proof.ok) process.exitCode = 2;
+    return;
+  }
   if (sub === 'report') {
     const result = reportTicket(td, {
       ticketId: argVal(args, '--id'),
@@ -146,7 +166,8 @@ function cmdTicket(repo, args) {
     }
     return;
   }
-  console.error(`usage: team ticket create|list|assign|report|ask-sponsor
+  console.error(`usage: team ticket create|list|assign|report|ask-sponsor|dispatch
+  dispatch --title "..." [--goal "..."] [--worker id] [--session 名] [--host codex|chatgpt|zcode|cursor|dsh]
   report --kind ${REPORT_KINDS.join('|')} [--attention "..."]`);
   process.exitCode = 1;
 }

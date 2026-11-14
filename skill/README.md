@@ -2,7 +2,7 @@
 
 > 跨工具控制面：Ticket Router 主路径；board 为组织/租约底盘；外包走 engage + ai-pet 转接。
 
-**Slash 入口：** 装好后对 AI 说 `/pm 接管这个项目：…`。操作卡见 [SKILL.md](SKILL.md)；完整契约见 [UNIVERSAL.md](UNIVERSAL.md)。
+**Slash 入口：** 装好后对 AI 说 `/pm` 或 `$pm 接管这个项目：…`。**默认角色=Router**：禁止亲自实现，必须 `ticket dispatch` 开命名 Worker。操作卡见 [SKILL.md](SKILL.md)；完整契约见 [UNIVERSAL.md](UNIVERSAL.md)。
 
 **控制面独立仓：** `D:/01_Projects/Active/project-team-pm`（本目录即该仓的 `skill/`，安装名 `pm`）。  
 跨工具适配、Manager 守护见仓根 `README.md` / `adapters/` / `services/`。
@@ -18,8 +18,8 @@ npm run install:pm
 
 ## 主路径与外包纪律（必读）
 
-1. **对外主推 Ticket**：`ticket create → assign → report → ask-sponsor`；board `claim/submit` 保留但不双主。
-2. **开窗诚实命名**：`sessions open` = **工作包/物化**，不承诺「已创建 DSH 子会话」。
+1. **对外主推 Ticket**：`ticket dispatch`（create+assign+物化 Worker）或 `create → assign → report → ask-sponsor`；board `claim/submit` 保留但不双主。`$pm`/`/pm` 会话是 Router，禁令见 UNIVERSAL。
+2. **开窗诚实命名**：`sessions open` / dispatch = **工作包/物化**；Codex/ChatGPT/Zcode 不能真开窗时必须提示「请新开 Worker 会话粘贴」。
 3. **外包协调**：
    - 派工：`engage out --live`（HANDOFF 带 host / engageId / BRIEF / takeover）
    - 交回：`handoff in --live --repo .` 或 `engage returned` → 再 `deliver` / `in`

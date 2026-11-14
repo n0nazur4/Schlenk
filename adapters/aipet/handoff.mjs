@@ -19,6 +19,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 
 const LATEST = path.join(os.homedir(), '.handoff', 'latest.txt');
 const CACHE = path.join(os.homedir(), '.handoff', 'cache');
@@ -60,7 +61,7 @@ export function takeoverLine(host, label) {
   const h = String(host || 'generic').toLowerCase();
   const tag = sanitize(label || 'task');
   if (h === 'cursor' || h === 'gemini') return `用 takeover 技能 ${tag}`;
-  if (h === 'codex' || h === 'zcode') return `$takeover ${tag}`;
+  if (h === 'codex' || h === 'zcode' || h === 'chatgpt') return `$takeover ${tag}`;
   if (h === 'claude' || h === 'deepseek' || h === 'dsh' || h === 'workbuddy') return `/takeover ${tag}`;
   return `接手交接 ${tag}（host=${h}）`;
 }
@@ -290,4 +291,5 @@ In: 已交回 marker → team engage deliver / in
   process.exitCode = cmd ? 1 : 0;
 }
 
-main();
+const isDirect = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
+if (isDirect) main();
