@@ -53,7 +53,7 @@ powershell -File adapters/cursor/install-cursor.ps1
 
 ## 主路径
 
-**Ticket Router 为主**（`team ticket …` / `ask-sponsor`）；board 为组织与租约底盘。外包走 `engage` + ai-pet 文件 IPC。
+**Ticket Router 为主**（`$pm`/`/pm` 默认 Router；`team ticket dispatch` 一键 create+assign+物化 Worker；`ask-sponsor`）；board 为组织与租约底盘。外包走 `engage` + ai-pet 文件 IPC。Router 禁止亲自实现。
 
 ## Phase F：工作包 / 物化（非「真子会话」）
 

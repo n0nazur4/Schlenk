@@ -27,7 +27,7 @@ Codex 技能目录为 `%USERPROFILE%\.codex\skills\pm`（slash：`/pm`）。首�
 
 ## 本仓派工
 
-新目标仓用 `team init` 初始化。需要建立项目章程时，Router 用 `team plan "目标"` 生成计划，获赞助人确认后运行 `team confirm`。Router 用 `team ticket create --title "任务" --goal "验收条件"` 建卡，拿到实际 ID 后用 `team ticket assign --id T-001 --worker w1 --session "实现任务名"` 记录分派，再把工作包交给实际的 Worker 会话。
+新目标仓用 `team init` 初始化。需要建立项目章程时，Router 用 `team plan "目标"` 生成计划，获赞助人确认后运行 `team confirm`。优先一键派工：`team ticket dispatch --title "任务" --goal "验收条件" --session "实现任务名" --host codex`（create+assign+物化 PROMPT+handoff）。Codex 不能真开子窗时，按输出的 `humanNext` **请新开 Worker 会话粘贴** PROMPT；Router/`$pm` 会话禁止亲自实现。亦可分步：`ticket create` → `assign` → 再交接。
 
 Worker 在修改前执行 `team lease-acquire --owner w1:T-001 --paths src/example.mjs`，在写集内工作，完成后用 `team ticket report --id T-001 --kind ready --summary "改动和验证结果"` 回报并释放租约 `team lease-release --owner w1:T-001`。需要拍板时，用 `--kind blocked --attention "待决事项"` 报告，由 Router 运行 `team ticket ask-sponsor`。
 
