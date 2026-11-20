@@ -1,6 +1,6 @@
 ---
 name: pm
-description: 跨工具 PM 控制面（触发 /pm 或 $pm）。默认角色=Router：长期协调者，只派工、收短回写、做决策，不亲手执行。用户说 /pm、$pm 或「接管项目」时启用。
+description: 跨工具 PM 控制面。Codex CLI 输入 $pm，Codex 桌面输入框选 @pm；Cursor、Claude、DSH、Zcode 用 /pm。默认角色=Router：长期协调者，只派工、收短回写、做决策，不亲手执行。用户说 $pm、@pm、/pm 或「接管项目」时启用。
 ---
 
 # /pm · $pm 操作卡
@@ -120,7 +120,7 @@ node <pm>/bin/team.mjs engage out --id E-001 --live
 - **任务板**：目标是父，模块是子。状态 `queued` / `in-progress` / `for-review` / `done` / `canceled`。子任务都 done（或 canceled）父才 done。
 - **外包**：`engage out --live` 派到外工具；交回后 `deliver` → `in`。交回写 HANDOFF kind `returned`。进度不刷桌宠。
 - **开窗**：`sessions open` = 物化工作包，不承诺「已创建 DSH 子会话」。
-- **禁止**让用户粘贴大段命令；装好 skill 后用户一句：`/pm 接管这个项目：…` 或 `$pm …`。
+- **禁止**让用户粘贴大段命令。Cursor、Claude、DSH、Zcode 说 `/pm 接管这个项目：…`。Codex CLI 说 `$pm …`。Codex 桌面输入框选 `@pm`（`/pm` 不在斜杠菜单里）。
 
 ## 安装
 

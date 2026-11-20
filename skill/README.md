@@ -2,7 +2,7 @@
 
 > 跨工具控制面：Ticket Router 主路径；board 为组织/租约底盘；外包走 engage + ai-pet 转接。
 
-**Slash 入口：** 装好后对 AI 说 `/pm` 或 `$pm 接管这个项目：…`。**默认角色=Router**：禁止亲自实现，必须 `ticket dispatch` 开命名 Worker。操作卡见 [SKILL.md](SKILL.md)；完整契约见 [UNIVERSAL.md](UNIVERSAL.md)。
+**入口：** Cursor、Claude、DSH、Zcode 说 `/pm`。Codex CLI 说 `$pm`，桌面输入框选 `@pm`（斜杠菜单没有 `/pm`）。**默认角色=Router**：禁止亲自实现，必须 `ticket dispatch` 开命名 Worker。操作卡见 [SKILL.md](SKILL.md)；完整契约见 [UNIVERSAL.md](UNIVERSAL.md)。桌面显示名在 `agents/openai.yaml`。
 
 **控制面独立仓：** `D:/01_Projects/Active/project-team-pm`（本目录即该仓的 `skill/`，安装名 `pm`）。  
 跨工具适配、Manager 守护见仓根 `README.md` / `adapters/` / `services/`。
