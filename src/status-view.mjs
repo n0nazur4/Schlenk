@@ -5,6 +5,7 @@ import { loadBoard } from './board.mjs';
 export function renderHumanStatus(snapshot, { board, teamDir } = {}) {
   const lines = [];
   lines.push(`仓库: ${snapshot.repo.root}`);
+  if (snapshot.git) lines.push(`Git: ${snapshot.git}`);
   lines.push(`章程: ${snapshot.charter.confirmed ? '已确认' : '未确认'} · ${snapshot.charter.goal || '(无目标)'}`);
   lines.push('');
 

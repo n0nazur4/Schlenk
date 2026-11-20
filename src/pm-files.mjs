@@ -190,6 +190,7 @@ export function deriveModules(td) {
       deps: mod.deps || [],
       status,
       ticketId: mod.ticketId || null,
+      branch: mod.branch || '',
       conclusion,
       gap,
     };

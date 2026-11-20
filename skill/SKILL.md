@@ -15,7 +15,7 @@ Agent 先读本卡即可开工；完整跨宿主契约见 [UNIVERSAL.md](UNIVERS
 2. `team status --json`（看 `modules` / `board` / `writebacks` / `personQueue` / `longform`）
 3. `team intake` → `team decide feasibility` → `team scan` → `team modules plan`
 4. **只一次** `team confirm`（赞助人确认计划）
-5. `team modules dispatch` 后停止实现。进度只看 status。验收用 `team decide accept`，通过后 `team deliver pack`
+5. `team modules dispatch` 后停止实现。进度只看 status。验收用 `team decide accept`，`reached` 后由管理员 `team git land`，再 `team deliver pack`
 
 长说明在 `.team/*.md`。聊天里不要粘贴 diff、日志或这些文档的正文。
 
@@ -89,6 +89,8 @@ node <pm>/bin/team.mjs ticket dispatch \
 | 管理员裁决 | `team decide request --id D-001 --verdict approve\|reject\|reassign` |
 | 验收 | `team decide accept --module m --met "验收条目"` |
 | 交付包 | `team deliver pack` |
+| Git 一行 | `team git status`（同时在 `status --json` 的 `git`） |
+| 合入 | `team git land --module m`（仅 `decide accept` = `reached`，先跑已有 gate） |
 | 策略档 | `team decide set --pass-line 4 --threshold all-criteria` |
 | status | `team status` / `team status --json` |
 | ask-sponsor | `team ticket ask-sponsor [--json]` |
@@ -103,6 +105,7 @@ node <pm>/bin/team.mjs status --json
 node <pm>/bin/team.mjs modules dispatch --host codex
 node <pm>/bin/team.mjs ticket report --id T-001 --kind ready --conclusion "完成" --deliverable src/a.mjs
 node <pm>/bin/team.mjs decide accept --module m-a --met "有一条可核对的结果"
+node <pm>/bin/team.mjs git land --module m-a --message "land m-a: 验收达到预期"
 node <pm>/bin/team.mjs deliver pack
 node <pm>/bin/team.mjs lease-acquire --owner w1:T-001 --paths src/a.mjs
 node <pm>/bin/team.mjs engage out --id E-001 --live
@@ -112,7 +115,8 @@ node <pm>/bin/team.mjs engage out --id E-001 --live
 
 ## 纪律速记
 
-- **主路径**：编排门（intake → feasibility → scan → plan → 一次 confirm → dispatch → accept → deliver）。board `claim`/`submit` 可用但不双主。
+- **主路径**：编排门（intake → feasibility → scan → plan → 一次 confirm → dispatch → accept → git land → deliver）。board `claim`/`submit` 可用但不双主。
+- **Git**：管理员持有。Worker 只在租约内改文件并 report，不 push、不合 main。提交信息由管理员收口。脏工作区、未租约路径、分叉过大由管理员处理或 `--bounce`；强推和删历史才问赞助人。
 - **任务板**：目标是父，模块是子。状态 `queued` / `in-progress` / `for-review` / `done` / `canceled`。子任务都 done（或 canceled）父才 done。
 - **外包**：`engage out --live` 派到外工具；交回后 `deliver` → `in`。交回写 HANDOFF kind `returned`。进度不刷桌宠。
 - **开窗**：`sessions open` = 物化工作包，不承诺「已创建 DSH 子会话」。

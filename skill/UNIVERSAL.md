@@ -48,6 +48,7 @@ team init
 → team confirm         赞助人确认一次
 → team modules dispatch  一模块一命名 Worker
 → team decide accept   reached 才进 deliver；gap 打回并打断赞助人
+→ team git land        仅 reached 才合入；先跑已有 gate。管理员收口
 → team deliver pack    路径与 PR，没有 diff
 ```
 
@@ -87,11 +88,21 @@ team ticket dispatch --title "淘宝选型" --goal "…" --session "淘宝选型
 
 仅当赞助人打断队列变化、模块进入 `for-review` / `done`、或 engage returned 时写 HANDOFF。kind 只可能是 `sponsor-gate` | `deliverable-ready` | `returned`。进度心跳不写。
 
+## Git 由管理员收口
+
+Worker 只在租约覆盖的路径里改文件，并用 `team ticket report` 交短回写。Worker 不 `push`、不合 `main`、不写提交说明。提交信息由管理员在合入时收口。
+
+- `team git status` 只出一行：当前分支、工作区脏不脏、相对 `main` 超前落后。这一行写入 `team status --json` 的 `git`。不倒 diff。
+- 派工（`modules dispatch`）为模块记下分支名；仓库已有提交时一并建出该分支。
+- `team git land --module <id>` 仅当该模块最近一次 `decide accept` 为 `reached`。否则拒绝，不合入。合入前跑已有 gate（`.team/config.json` 的 `gateCommand`，否则用集成队列里已通过的 gate，再否则用提交用的默认 gate）。
+- 脏工作区、未租约路径、与 `main` 分叉过大：管理员自己处理，或 `team git land --bounce` 打回该 Worker。不问赞助人。
+- 强推、删历史（`--force` / `--rewrite` / `--delete-history` / `--reset-hard`）不执行，走 `ask-sponsor`。
+
 ## 角色与报告
 
 - 每个会话只承担一种角色。Router 创建、分派 Ticket，接收 Worker 的短回写。Worker 执行已分派的 Ticket 或 engage，按写集工作。
 - Worker 用 `team ticket report` 交短卡。需要越界、加需求或续租时用 `team decide request`，不要 `--attention` 直闯赞助人。Router 只在三处打断时 `team ticket ask-sponsor`。
-- 修改文件前必须有覆盖写集的有效租约。普通 Ticket 使用 `team lease-acquire`，结束后使用 `team lease-release`。接包方核验已有的 engage 租约。缺失、过期或冲突时停写。默认串行，写集互斥才并行。
+- 修改文件前必须有覆盖写集的有效租约。普通 Ticket 使用 `team lease-acquire`，结束后使用 `team lease-release`。接包方核验已有的 engage 租约。缺失、过期或冲突时停写。默认串行，写集互斥才并行。Worker 只改租约内的文件并 report；提交说明由管理员写。
 - 外包交接使用 `team engage`。桌宠负责展示通知和记录「已交回」回执，发包方通过 `team status --json` 消费回执，再经 `engage deliver` 和 `engage in --gate` 验收。
 
 Slash 入口与最小命令卡见 [SKILL.md](SKILL.md)（name `pm`，触发 `/pm` / `$pm`）。Codex 接手流程见 [Codex 交接说明](../adapters/codex/README.md)。

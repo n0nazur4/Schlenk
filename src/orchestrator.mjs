@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { bindModuleBranch } from './git-maint.mjs';
 import { dispatchTicket } from './ticket-dispatch.mjs';
 import {
   assignTicket,
@@ -303,8 +304,14 @@ export function dispatchModules(repo, td, opts = {}) {
   const ordered = topo(data.modules).filter((m) => !m.canceled);
   const dispatched = [];
   for (const mod of ordered) {
+    const bound = bindModuleBranch(repo, mod);
     if (mod.ticketId) {
-      dispatched.push({ moduleId: mod.id, ticketId: mod.ticketId, skipped: true });
+      dispatched.push({
+        moduleId: mod.id,
+        ticketId: mod.ticketId,
+        branch: bound.branch,
+        skipped: true,
+      });
       continue;
     }
     const proof = dispatchTicket(repo, td, {
@@ -323,6 +330,7 @@ export function dispatchModules(repo, td, opts = {}) {
     dispatched.push({
       moduleId: mod.id,
       ticketId: proof.ticket.id,
+      branch: bound.branch,
       sessionLabel: proof.worker.sessionLabel,
       workerId: proof.worker.id,
       promptFile: proof.worker.promptFile,

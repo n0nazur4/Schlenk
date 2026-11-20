@@ -39,6 +39,7 @@ import {
   REPORT_KINDS,
 } from '../../src/router.mjs';
 import { dispatchTicket } from '../../src/ticket-dispatch.mjs';
+import { gitLand, gitStatus } from '../../src/git-maint.mjs';
 import { digestTicket } from '../../src/writeback.mjs';
 import { syncSponsorHandoff } from '../../src/orchestrator.mjs';
 import {
@@ -122,6 +123,8 @@ function usage() {
   modules list|dispatch|cancel
   decide feasibility|request|accept|show|set
   deliver pack
+  git status
+  git land --module <id> [--into main] [--gate cmd] [--message 一行] [--bounce]
 `);
 }
 
@@ -787,6 +790,36 @@ function cmdDecide(repo, args) {
   process.exitCode = 1;
 }
 
+function cmdGit(repo, args) {
+  const td = requireTeam(repo);
+  if (!td) return;
+  const sub = args[0];
+  if (sub === 'status') {
+    console.log(JSON.stringify(gitStatus(repo), null, 2));
+    return;
+  }
+  if (sub === 'land') {
+    const rest = args.slice(1);
+    const irreversible = ['--force', '--force-push', '--rewrite', '--delete-history', '--reset-hard']
+      .some((flag) => rest.includes(flag));
+    const maxRaw = argVal(rest, '--max-diverge');
+    const result = gitLand(repo, td, {
+      moduleId: argVal(rest, '--module') || '',
+      into: argVal(rest, '--into') || '',
+      gate: argVal(rest, '--gate') || '',
+      message: argVal(rest, '--message') || '',
+      bounce: rest.includes('--bounce'),
+      irreversible,
+      maxDiverge: maxRaw === '' ? undefined : Number(maxRaw),
+    });
+    console.log(JSON.stringify(result, null, 2));
+    if (!result.merged) process.exitCode = 1;
+    return;
+  }
+  console.error('usage: team git status | team git land --module <id> [--into main] [--gate cmd] [--message 一行] [--bounce]');
+  process.exitCode = 1;
+}
+
 function cmdDeliver(repo, args) {
   const td = teamDir(repo);
   if (!fs.existsSync(td)) {
@@ -873,6 +906,7 @@ function main() {
     if (cmd === 'modules') return cmdModules(repo, args.slice(1));
     if (cmd === 'decide') return cmdDecide(repo, args.slice(1));
     if (cmd === 'deliver') return cmdDeliver(repo, args.slice(1));
+    if (cmd === 'git') return cmdGit(repo, args.slice(1));
     usage();
     process.exitCode = 1;
   } catch (e) {

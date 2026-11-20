@@ -1,0 +1,369 @@
+/**
+ * Router owns git. Workers edit leased paths and report; they do not push,
+ * merge main, or write the commit message.
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { DEFAULT_GATE, loadQueue, runGate } from './gate.mjs';
+import { loadLeases, pathCovered, pruneExpired } from './lease.mjs';
+import {
+  appendDecision,
+  loadDecisions,
+  loadModules,
+  nextDecisionId,
+  saveModules,
+} from './pm-files.mjs';
+import { enqueueSponsorAsk, reopenTicket } from './router.mjs';
+import { assertOneLine, clipOneLine } from './writeback.mjs';
+
+/** ahead + behind above this is too far from main for an automatic land. */
+export const DIVERGE_LIMIT = 24;
+
+function git(repo, args) {
+  return spawnSync('git', ['-C', repo, ...args], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 20000,
+  });
+}
+
+function isRepo(repo) {
+  const r = git(repo, ['rev-parse', '--is-inside-work-tree']);
+  return r.status === 0 && String(r.stdout || '').trim() === 'true';
+}
+
+function currentBranch(repo) {
+  const r = git(repo, ['rev-parse', '--abbrev-ref', 'HEAD']);
+  if (r.status !== 0) return '';
+  return String(r.stdout || '').trim();
+}
+
+function porcelainPath(line) {
+  const body = line.slice(3);
+  const arrow = body.lastIndexOf(' -> ');
+  let p = (arrow >= 0 ? body.slice(arrow + 4) : body).trim();
+  if (p.startsWith('"') && p.endsWith('"')) p = p.slice(1, -1);
+  return p.replace(/\\/g, '/');
+}
+
+/** Product dirt only. `.team/` is the control plane, not a worker diff. */
+function workPaths(repo) {
+  const r = git(repo, ['status', '--porcelain', '-uall']);
+  if (r.status !== 0) return [];
+  const out = [];
+  for (const line of String(r.stdout || '').split('\n')) {
+    if (line.length < 4) continue;
+    const p = porcelainPath(line);
+    if (!p || p === '.team' || p.startsWith('.team/')) continue;
+    out.push(p);
+  }
+  return out;
+}
+
+function resolveBase(repo, base) {
+  if (git(repo, ['rev-parse', '--verify', '--quiet', base]).status === 0) return base;
+  if (base === 'main' && git(repo, ['rev-parse', '--verify', '--quiet', 'origin/main']).status === 0) {
+    return 'origin/main';
+  }
+  return '';
+}
+
+function aheadBehind(repo, base, head) {
+  const resolved = resolveBase(repo, base);
+  if (!resolved) return null;
+  if (git(repo, ['rev-parse', '--verify', '--quiet', head]).status !== 0) return null;
+  const r = git(repo, ['rev-list', '--left-right', '--count', `${resolved}...${head}`]);
+  if (r.status !== 0) return null;
+  const [behind, ahead] = String(r.stdout || '').trim().split(/\s+/).map((n) => Number(n) || 0);
+  return { ahead, behind, base: resolved };
+}
+
+/** One line: branch, dirty or clean, ahead/behind main. Never a diff. */
+export function gitStatusLine(repo, { base = 'main' } = {}) {
+  if (!isRepo(repo)) return '（无 git）';
+  if (git(repo, ['rev-parse', '--verify', 'HEAD']).status !== 0) return '（无提交）';
+  const branch = currentBranch(repo) || 'HEAD';
+  const dirty = workPaths(repo).length > 0;
+  const counts = aheadBehind(repo, base, branch === 'HEAD' ? 'HEAD' : branch);
+  const state = dirty ? 'dirty' : 'clean';
+  if (!counts) return clipOneLine(`${branch} · ${state} · no-base`);
+  return clipOneLine(`${branch} · ${state} · ahead ${counts.ahead} behind ${counts.behind}`);
+}
+
+export function gitStatus(repo) {
+  return {
+    ok: true,
+    role: 'router',
+    action: 'git.status',
+    line: gitStatusLine(repo),
+  };
+}
+
+export function branchNameFor(moduleId) {
+  const slug = String(moduleId || 'module')
+    .replace(/[<>:"\\|?*\u0000-\u001f\s]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 60);
+  return `team/${slug || 'module'}`;
+}
+
+/** Record the module branch, and create it when HEAD exists. */
+export function bindModuleBranch(repo, mod) {
+  const name = mod.branch || branchNameFor(mod.id);
+  mod.branch = name;
+  let created = false;
+  if (isRepo(repo) && git(repo, ['rev-parse', '--verify', 'HEAD']).status === 0) {
+    const exists = git(repo, ['show-ref', '--verify', '--quiet', `refs/heads/${name}`]).status === 0;
+    if (!exists) created = git(repo, ['branch', name, 'HEAD']).status === 0;
+  }
+  return { branch: name, created };
+}
+
+function latestAccept(td, moduleId) {
+  const items = (loadDecisions(td).items || []).filter((d) => d.type === 'accept' && d.moduleId === moduleId);
+  return items.length ? items[items.length - 1] : null;
+}
+
+function resolveGate(td, override) {
+  if (override) return override;
+  const cfg = path.join(td, 'config.json');
+  if (fs.existsSync(cfg)) {
+    try {
+      const j = JSON.parse(fs.readFileSync(cfg, 'utf8'));
+      if (j.gateCommand) return String(j.gateCommand);
+    } catch {
+      /* fall through to the queue / default */
+    }
+  }
+  const last = [...(loadQueue(td).items || [])].reverse().find((i) => i.gate && i.state === 'accepted');
+  return last?.gate || DEFAULT_GATE;
+}
+
+function leasePaths(td) {
+  return pruneExpired(loadLeases(td)).leases.flatMap((l) => l.paths || []);
+}
+
+function landBase({ moduleId, refused, hint, disposition, gate = null, bounced = false }) {
+  return {
+    ok: false,
+    role: 'router',
+    action: 'git.land',
+    moduleId,
+    refused,
+    hint,
+    merged: false,
+    disposition,
+    bounced,
+    escalated: false,
+    interrupt: null,
+    gate,
+  };
+}
+
+function hold(td, mod, { refused, reason, bounce, gate = null }) {
+  let bounced = false;
+  if (bounce && mod.ticketId) {
+    reopenTicket(td, {
+      ticketId: mod.ticketId,
+      conclusion: clipOneLine(`打回：${reason}`),
+      gap: reason,
+    });
+    bounced = true;
+  }
+  return landBase({
+    moduleId: mod.id,
+    refused,
+    hint: reason,
+    disposition: bounced ? 'bounce' : 'admin',
+    gate,
+    bounced,
+  });
+}
+
+function escalateIrreversible(td, mod) {
+  const summary = '拒绝强推或删除历史';
+  const item = {
+    id: nextDecisionId(td),
+    at: new Date().toISOString(),
+    type: 'request',
+    kind: 'irreversible',
+    moduleId: mod?.id || null,
+    ticketId: mod?.ticketId || null,
+    summary,
+    conclusion: summary,
+    verdict: 'pending-sponsor',
+    escalated: true,
+  };
+  appendDecision(td, item);
+  enqueueSponsorAsk(td, {
+    ticketId: mod?.ticketId || item.id,
+    decisionId: item.id,
+    moduleId: mod?.id || null,
+    interrupt: 'decision-escalation',
+    question: 'Git 不可逆（强推或删历史）须赞助人',
+    summary,
+  });
+  return {
+    ok: false,
+    role: 'router',
+    action: 'git.land',
+    moduleId: mod?.id || null,
+    refused: 'irreversible',
+    hint: summary,
+    merged: false,
+    disposition: 'ask-sponsor',
+    bounced: false,
+    escalated: true,
+    interrupt: 'decision-escalation',
+    gate: null,
+  };
+}
+
+function mergeBranch(repo, source, target, message) {
+  if (source === target) return { ok: false, error: '源分支与目标相同' };
+  if (currentBranch(repo) !== target) {
+    const co = git(repo, ['checkout', target]);
+    if (co.status !== 0) return { ok: false, error: co.stderr || co.stdout || '无法切到目标分支' };
+  }
+  const mg = git(repo, [
+    '-c', 'user.email=team-admin@local',
+    '-c', 'user.name=team-admin',
+    'merge', '--no-ff', source, '-m', message,
+  ]);
+  if (mg.status !== 0) {
+    git(repo, ['merge', '--abort']);
+    return { ok: false, error: (mg.stderr || mg.stdout || '合入失败').slice(0, 300) };
+  }
+  const sha = git(repo, ['rev-parse', 'HEAD']);
+  return { ok: true, sha: String(sha.stdout || '').trim() };
+}
+
+/**
+ * Merge a module branch into the target only after decide accept = reached.
+ * The existing gate runs first. Dirty trees, unleased paths, and a large
+ * split from main stay with the admin (or bounce). Force-push / history
+ * delete is not executed; it asks the sponsor.
+ */
+export function gitLand(repo, td, opts = {}) {
+  const data = loadModules(td);
+  const mod = opts.moduleId
+    ? data.modules.find((m) => m.id === opts.moduleId || m.title === opts.moduleId)
+    : null;
+  if (opts.irreversible) {
+    if (opts.moduleId && !mod) {
+      const err = new Error(`没有模块 ${opts.moduleId}`);
+      err.code = 'BAD_DECISION';
+      throw err;
+    }
+    return escalateIrreversible(td, mod);
+  }
+  if (!mod) {
+    const err = new Error(`没有模块 ${opts.moduleId || ''}`);
+    err.code = 'BAD_DECISION';
+    throw err;
+  }
+
+  const accept = latestAccept(td, mod.id);
+  if (!accept || accept.verdict !== 'reached') {
+    return landBase({
+      moduleId: mod.id,
+      refused: 'not-accepted',
+      hint: 'decide accept 不是 reached，拒绝合入',
+      disposition: 'reject',
+    });
+  }
+
+  const paths = isRepo(repo) ? workPaths(repo) : [];
+  const covered = leasePaths(td);
+  const unleased = paths.filter((p) => !pathCovered(covered, p));
+  if (unleased.length) {
+    const reason = clipOneLine(`未租约路径 ${unleased[0]}${unleased.length > 1 ? ` 等${unleased.length}个` : ''}`);
+    return hold(td, mod, { refused: 'unleased', reason, bounce: !!opts.bounce });
+  }
+  if (paths.length) {
+    return hold(td, mod, {
+      refused: 'dirty',
+      reason: clipOneLine(`脏工作区 ${paths.length} 个路径`),
+      bounce: !!opts.bounce,
+    });
+  }
+
+  const source = mod.branch || branchNameFor(mod.id);
+  const target = opts.into || 'main';
+  const limit = Number.isFinite(Number(opts.maxDiverge)) ? Number(opts.maxDiverge) : DIVERGE_LIMIT;
+  const counts = isRepo(repo) ? aheadBehind(repo, target, source) : null;
+  if (counts && counts.ahead + counts.behind > limit) {
+    const reason = clipOneLine(`与 ${counts.base} 分叉 ahead ${counts.ahead} behind ${counts.behind}，超过 ${limit}`);
+    return hold(td, mod, { refused: 'diverged', reason, bounce: !!opts.bounce });
+  }
+  if (!isRepo(repo)) {
+    return hold(td, mod, { refused: 'no-git', reason: '没有 git 仓库', bounce: false });
+  }
+  if (git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${source}`]).status !== 0) {
+    return hold(td, mod, { refused: 'no-branch', reason: `没有分支 ${source}`, bounce: !!opts.bounce });
+  }
+  if (git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${target}`]).status !== 0) {
+    return hold(td, mod, { refused: 'no-target', reason: `没有目标分支 ${target}`, bounce: false });
+  }
+
+  if (currentBranch(repo) !== source) {
+    const co = git(repo, ['checkout', source]);
+    if (co.status !== 0) {
+      return hold(td, mod, { refused: 'no-branch', reason: `无法切到 ${source}`, bounce: !!opts.bounce });
+    }
+  }
+
+  const gateCmd = resolveGate(td, opts.gate);
+  let item;
+  try {
+    item = runGate(td, repo, mod.id, gateCmd);
+  } catch (e) {
+    if (e.code === 'QUEUE_BUSY') {
+      return hold(td, mod, { refused: 'gate-busy', reason: '已有 gate 在排队', bounce: false });
+    }
+    throw e;
+  }
+  if (!item || item.state !== 'accepted') {
+    return landBase({
+      moduleId: mod.id,
+      refused: 'gate',
+      hint: clipOneLine(item?.error || 'gate 未通过'),
+      disposition: 'reject',
+      gate: item?.state || 'failed',
+    });
+  }
+
+  const message = assertOneLine(
+    opts.message || `land ${mod.id}: ${accept.conclusion || '验收达到预期'}`,
+    'message',
+  );
+  const merged = mergeBranch(repo, source, target, message);
+  if (!merged.ok) {
+    return hold(td, mod, {
+      refused: 'merge',
+      reason: clipOneLine(merged.error || '合入失败'),
+      bounce: !!opts.bounce,
+      gate: 'accepted',
+    });
+  }
+  mod.branch = source;
+  saveModules(td, data);
+  return {
+    ok: true,
+    role: 'router',
+    action: 'git.land',
+    moduleId: mod.id,
+    verdict: 'reached',
+    merged: true,
+    into: target,
+    branch: source,
+    sha: merged.sha,
+    message,
+    gate: 'accepted',
+    disposition: 'landed',
+    bounced: false,
+    escalated: false,
+    interrupt: null,
+  };
+}
