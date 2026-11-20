@@ -2,9 +2,9 @@
 
 控制面由 `project-team-pm` 提供。目标仓的 `.team/` 保存协作状态，Agent 通过 `team` CLI 更新 Ticket、租约和外包状态。接手先执行 `team status --json`，按需读目标仓的 `.team/` 和任务简报。新目标仓尚未初始化时使用 `team init`。
 
-## 默认角色：Router
+## 默认角色：Router（长期协调者）
 
-用户触发 **`$pm` / `/pm` /「接管项目」** 时，**本会话默认是 Router（L1）**，不是执行工。除非 Ticket 已明确 assign 给本会话且 session 标签不是决策者/Router，否则禁止切换成 Worker 自己干。
+用户触发 **`$pm` / `/pm` /「接管项目」** 时，**本会话默认是 Router（L1）**，不是执行工。Router 是长期维护会话，只接目标、派工、收短回写、做决策、对赞助人汇报。除非 Ticket 已明确 assign 给本会话且 session 标签不是决策者/Router，否则禁止切换成 Worker 自己干。
 
 ### Router 禁令清单（硬）
 
@@ -14,34 +14,83 @@
 - 打开或操作仿真环境、浏览器购物/淘宝采购、比价下单
 - 声称「我先实现 / 我去淘宝 / 我跑仿真」并在本会话动手
 - 跳过 Ticket，直接当唯一执行者把目标做完
+- 阅读实现 diff、测试日志、Worker 聊天记录，或把这些过程写进 Router 会话
+- 把 Worker 的长日志、代码 diff、实现过程回灌到 `status` / `report` / 聊天
 
-Router **只允许**：init/plan/confirm、建 Ticket、派工（`ticket dispatch` / `sessions open` / `run --spawn` / host adapter）、读 `status`、汇总 `ask-sponsor`、批租约与合入。
+回写只允许短结构，且只能一行：
 
-### 收到目标后的唯一流程
+- ticket id
+- 阶段：`queued` | `in-progress` | `for-review` | `done` | `canceled`
+- 结论一行（feasibility / decide / accept 同样只留一行）
+- 缺口一行
+- 交付物路径
+
+长说明写进 `.team/` 文档（`CHARTER.md`、`ARCHITECTURE.md`、`DELIVER.md`）。`team status --json` 只给路径（`longform`）和 `writebacks[]`，不要把正文贴进聊天。
+
+Router **只允许**：intake / scan / plan / 一次 confirm、可行性与请求决策、建 Ticket、派工（`modules dispatch` / `ticket dispatch`）、读 `status`、在下面三处用 `ask-sponsor`、批租约与合入。
+
+### 赞助人只在三处被打断
+
+1. **确认计划**：模块已拆、可行性为做或缩小，且章程尚未确认。`personQueue` 出现 `plan-confirm`。只确认一次（`team confirm`）。
+2. **决策过线**：`.team/decision.json` 里 `mustAsk` 或严重度 ≥ `passLine` 的事项（默认：不可逆、目标冲突）。
+3. **验收未达预期**：`team decide accept` 判为 gap。打回该 Worker，并记一条缺口。
+
+进度、for-review、外包进行中，都不问赞助人。看 `team status --json`。
+
+### 编排门
 
 ```text
-team init（如无 .team）
-→ team plan / confirm（新工程需要时）
-→ team ticket dispatch --title "…" --goal "…" --session "命名Worker" --host <宿主>
-   （等价：create → assign → 物化 PROMPT → 开窗或 handoff takeover）
-→ 只盯 team status --json 与 team ticket ask-sponsor
+team init
+→ team intake          记目标与验收
+→ team decide feasibility   做 / 缩小范围 / 不做（默认管理员定）
+→ team scan            架构摘要与缺口写入 .team/，不改业务文件
+→ team modules plan    目标为父，模块为子
+→ team confirm         赞助人确认一次
+→ team modules dispatch  一模块一命名 Worker
+→ team decide accept   reached 才进 deliver；gap 打回并打断赞助人
+→ team deliver pack    路径与 PR，没有 diff
 ```
 
-一键派工：
+子任务全部 `done`（`canceled` 不计未完成）父目标才 `done`。
+
+一键派工（模块图会调用同一条）：
 
 ```bash
 team ticket dispatch --title "淘宝选型" --goal "…" --session "淘宝选型" --host chatgpt
-# 或 --host codex|zcode|cursor|dsh
 ```
 
 - **Cursor / DSH**：尽量 `sessions open` / spawn 命名窗口。
-- **Codex / ChatGPT / Zcode**：至少物化 `.team/dsh-open/<worker>.md`（PROMPT）+ 写 takeover 到 `~/.handoff` 与 `.team/handoff/`；若宿主不能真开窗，必须明确告诉赞助人：**请新开 Worker 会话粘贴 PROMPT**。  
+- **Codex / ChatGPT / Zcode**：至少物化 `.team/dsh-open/<worker>.md`（PROMPT）+ 写 takeover 到 `~/.handoff` 与 `.team/handoff/`；若宿主不能真开窗，必须明确告诉赞助人：**请新开 Worker 会话粘贴 PROMPT**。
+- 派工那一次 takeover 是开会话，不是进度心跳。之后禁止用进度轮询刷桌宠。
 - Router 会话在派工后 **停止实现**；实现只发生在命名 Worker 会话。
+
+### 任务板
+
+`team status --json` 的 `modules[]` 是子任务，`board.parent` 是目标。状态只用：
+
+`queued` | `in-progress` | `for-review` | `done` | `canceled`
+
+`writebacks[]` 的字段只有 `ticketId`、`stage`、`conclusion`、`gap`、`deliverable`。
+
+### 决策档（不是模型服务）
+
+`.team/decision.json` 是策略档，改数字即可，不要接大模型：
+
+- `passLine`：严重度达到此线才问赞助人。`admin` = 4（默认），`sponsor` = 1。
+- `mustAsk`：这些 kind 一律过线。默认 `irreversible`、`goal-conflict`。
+- `severity`：`lease` 1、`out-of-scope` 2、`add-requirement` 3、不可逆与目标冲突 5。
+- `acceptanceThreshold`：`all-criteria`（默认）| `any-criterion` | `deliverable-only`。
+
+`team decide set --pass-line 2` 会把越界请求放进 personQueue。线下请求管理员批、驳或改派，不进 personQueue。
+
+### 转接
+
+仅当赞助人打断队列变化、模块进入 `for-review` / `done`、或 engage returned 时写 HANDOFF。kind 只可能是 `sponsor-gate` | `deliverable-ready` | `returned`。进度心跳不写。
 
 ## 角色与报告
 
-- 每个会话只承担一种角色。Router 创建、分派 Ticket，接收 Worker 的报告。Worker 执行已分派的 Ticket 或 engage，按写集工作。
-- Worker 用 `team ticket report` 报告进度和阻塞，需要赞助人决策时附上 `--attention`。Router 用 `team ticket ask-sponsor` 汇总后向赞助人提问。
+- 每个会话只承担一种角色。Router 创建、分派 Ticket，接收 Worker 的短回写。Worker 执行已分派的 Ticket 或 engage，按写集工作。
+- Worker 用 `team ticket report` 交短卡。需要越界、加需求或续租时用 `team decide request`，不要 `--attention` 直闯赞助人。Router 只在三处打断时 `team ticket ask-sponsor`。
 - 修改文件前必须有覆盖写集的有效租约。普通 Ticket 使用 `team lease-acquire`，结束后使用 `team lease-release`。接包方核验已有的 engage 租约。缺失、过期或冲突时停写。默认串行，写集互斥才并行。
 - 外包交接使用 `team engage`。桌宠负责展示通知和记录「已交回」回执，发包方通过 `team status --json` 消费回执，再经 `engage deliver` 和 `engage in --gate` 验收。
 

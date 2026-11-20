@@ -9,6 +9,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { assertOneLine, stageForKind } from './writeback.mjs';
 
 export const REPORT_KINDS = Object.freeze([
   'progress',
@@ -150,11 +151,23 @@ export function assignTicket(td, { ticketId, workerId, sessionLabel } = {}) {
   return t;
 }
 
+const MAX_REPORTS = 8;
+
 /**
- * Worker reports into the Ticket (never directly to sponsor chat).
- * If `attention` is set, enqueue for ask-sponsor aggregation.
+ * Worker reports a short card into the Ticket.
+ * Logs, diffs, and --attention do not enter the sponsor queue.
+ * Sponsor interrupts are only plan-confirm, over-line decisions, and accept gaps.
  */
-export function reportTicket(td, { ticketId, kind, summary, attention } = {}) {
+export function reportTicket(td, {
+  ticketId,
+  kind,
+  summary,
+  attention,
+  conclusion,
+  gap,
+  deliverable,
+  stage,
+} = {}) {
   if (!ticketId || !kind) {
     const err = new Error('report requires --id and --kind');
     err.code = 'BAD_TICKET';
@@ -165,15 +178,25 @@ export function reportTicket(td, { ticketId, kind, summary, attention } = {}) {
     err.code = 'BAD_TICKET';
     throw err;
   }
+  const oneConclusion = assertOneLine(conclusion || summary || '', 'conclusion');
+  const oneGap = assertOneLine(gap || attention || '', 'gap');
+  const onePath = assertOneLine(deliverable || '', 'deliverable');
+  if (attention) assertOneLine(attention, 'attention');
+  const oneStage = stageForKind(kind, stage || '');
   const store = loadTickets(td);
   const t = findTicket(store, ticketId);
   const entry = {
     kind,
-    summary: summary || '',
-    attention: attention || null,
+    stage: oneStage,
+    conclusion: oneConclusion,
+    gap: oneGap,
+    deliverable: onePath,
+    summary: oneConclusion,
+    attention: null,
     at: nowIso(),
   };
   t.reports.push(entry);
+  if (t.reports.length > MAX_REPORTS) t.reports.splice(0, t.reports.length - MAX_REPORTS);
   t.updatedAt = nowIso();
 
   if (kind === 'ready') t.status = 'ready';
@@ -183,23 +206,71 @@ export function reportTicket(td, { ticketId, kind, summary, attention } = {}) {
   else if (kind === 'waiting') t.status = 'waiting';
   else if (kind === 'done') t.status = 'done';
   else if (kind === 'progress') t.status = t.assignment ? 'working' : 'open';
-  // 'note': append-only addendum (e.g. Router disclosures) — never clobbers the stage.
+  // 'note': append-only addendum — never clobbers the ticket stage.
 
   saveTickets(td, store);
+  return { ticket: t, report: entry, sponsorInterrupt: false };
+}
 
-  if (attention) {
-    const q = loadAskQueue(td);
-    q.pending.push({
-      ticketId,
-      kind,
-      question: attention,
-      summary: summary || '',
-      at: entry.at,
-    });
-    saveAskQueue(td, q);
-  }
+/** Send a module back to its Worker without opening a second workflow. */
+export function reopenTicket(td, { ticketId, conclusion, gap } = {}) {
+  const store = loadTickets(td);
+  const t = findTicket(store, ticketId);
+  const oneConclusion = assertOneLine(conclusion || '', 'conclusion');
+  const oneGap = assertOneLine(gap || '', 'gap');
+  t.status = t.assignment ? 'assigned' : 'open';
+  t.reports.push({
+    kind: 'note',
+    stage: 'in-progress',
+    conclusion: oneConclusion,
+    gap: oneGap,
+    deliverable: '',
+    summary: oneConclusion || oneGap,
+    attention: null,
+    at: nowIso(),
+  });
+  if (t.reports.length > MAX_REPORTS) t.reports.splice(0, t.reports.length - MAX_REPORTS);
+  t.updatedAt = nowIso();
+  saveTickets(td, store);
+  return t;
+}
 
-  return { ticket: t, report: entry };
+/** Explicit sponsor interrupt. Workers cannot call this via ticket report. */
+export function enqueueSponsorAsk(td, {
+  ticketId,
+  question,
+  summary,
+  decisionId,
+  moduleId,
+  interrupt,
+} = {}) {
+  const q = loadAskQueue(td);
+  const one = assertOneLine(question || summary || '', 'question');
+  if (!one) return q;
+  if (decisionId && (q.pending || []).some((p) => p.decisionId === decisionId)) return q;
+  q.pending.push({
+    ticketId: ticketId || decisionId || 'goal',
+    kind: interrupt || 'decision-escalation',
+    interrupt: interrupt || 'decision-escalation',
+    question: one,
+    summary: assertOneLine(summary || one, 'summary'),
+    decisionId: decisionId || null,
+    moduleId: moduleId || null,
+    at: nowIso(),
+  });
+  saveAskQueue(td, q);
+  return q;
+}
+
+export function dismissSponsorAsk(td, { decisionId, moduleId } = {}) {
+  const q = loadAskQueue(td);
+  q.pending = (q.pending || []).filter((p) => {
+    if (decisionId && p.decisionId === decisionId) return false;
+    if (moduleId && p.moduleId === moduleId && p.interrupt === 'accept-gap') return false;
+    return true;
+  });
+  saveAskQueue(td, q);
+  return q;
 }
 
 /**
@@ -260,36 +331,23 @@ export function askSponsor(td, { flush = true, peek = false } = {}) {
  * Person-attention queue for status --json / thin pet panel.
  * Ticket attentions + person-facing ticket stages (ready/blocked/waiting).
  */
+/**
+ * Sponsor queue is only explicit interrupts already stored in ask-sponsor.
+ * Ready / blocked / progress tickets stay on the board and do not ping the sponsor.
+ */
 export function buildTicketPersonQueue(td) {
-  const items = [];
   const ask = loadAskQueue(td);
-  const seenAsk = new Set();
+  const items = [];
   for (const p of ask.pending || []) {
-    seenAsk.add(p.ticketId);
     items.push({
-      kind: 'ask-sponsor',
-      id: p.ticketId,
+      kind: p.interrupt || 'ask-sponsor',
+      interrupt: p.interrupt || 'decision-escalation',
+      id: p.decisionId || p.ticketId,
       ticketId: p.ticketId,
       summary: p.question || p.summary || '',
       question: p.question || '',
       source: 'ticket',
       waitingOn: 'sponsor',
-    });
-  }
-  const store = loadTickets(td);
-  for (const t of store.tickets || []) {
-    if (!['ready', 'blocked', 'waiting'].includes(t.status)) continue;
-    const last = t.reports?.length ? t.reports[t.reports.length - 1] : null;
-    items.push({
-      kind: `ticket-${t.status}`,
-      id: t.id,
-      ticketId: t.id,
-      title: t.title,
-      summary: last?.summary ? `${t.title}: ${last.summary}` : t.title,
-      source: 'ticket',
-      status: t.status,
-      waitingOn: t.status === 'ready' ? 'sponsor-review' : 'sponsor',
-      hasAskPending: seenAsk.has(t.id),
     });
   }
   return items;

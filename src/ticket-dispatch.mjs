@@ -34,8 +34,9 @@ function workerPromptHint({ ticketId, title, goal, sessionLabel }) {
     `已分派 Ticket ${ticketId}：${title}`,
     goal ? `目标/验收：${goal}` : '',
     '第一步：team status --json；写文件前 lease-acquire。',
-    `进度/阻塞用 team ticket report --id ${ticketId}；需赞助人拍板时加 --attention。`,
-    '禁止直聊赞助人；禁止改 .team/ 控制面真相以外的流程文件；完成后 report --kind ready。',
+    `回写只许一行：team ticket report --id ${ticketId} --kind progress|ready --conclusion "结论" --gap "缺口" --deliverable 路径`,
+    '禁止把实现过程、长日志、代码 diff 回写给 Router。禁止直聊赞助人。',
+    '做完 report --kind ready。越界或加需求用 team decide request，不要 --attention 问赞助人。',
   ]
     .filter(Boolean)
     .join('\n');
