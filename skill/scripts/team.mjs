@@ -39,6 +39,21 @@ import {
   REPORT_KINDS,
 } from '../../src/router.mjs';
 import { dispatchTicket } from '../../src/ticket-dispatch.mjs';
+import { digestTicket } from '../../src/writeback.mjs';
+import { syncSponsorHandoff } from '../../src/orchestrator.mjs';
+import {
+  intakeGoal,
+  scanRepo,
+  planModule,
+  cancelModule,
+  dispatchModules,
+  decideFeasibility,
+  decideRequest,
+  decideAccept,
+  showDecision,
+  setPolicy,
+  deliverPack,
+} from '../../src/orchestrator.mjs';
 import { spawnSync } from 'node:child_process';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -61,6 +76,17 @@ function teamDir(repo) {
 function argVal(args, flag) {
   const i = args.indexOf(flag);
   return i >= 0 ? args[i + 1] : '';
+}
+
+function argAll(args, flag) {
+  const out = [];
+  for (let i = 0; i < args.length; i += 1) {
+    if (args[i] === flag && args[i + 1] != null && !String(args[i + 1]).startsWith('--')) {
+      out.push(args[i + 1]);
+      i += 1;
+    }
+  }
+  return out;
 }
 
 function refreshSessions(td) {
@@ -90,6 +116,12 @@ function usage() {
   engage new|out|deliver|in|list|start|returned
   ticket create|list|assign|report|ask-sponsor|dispatch
   parallel plan|arrange [--base dir] [--no-worktree] [--nodes a,b]
+  intake --goal "..." [--accept "..."] [--non-goal "..."] [--verdict do|narrow|dont]
+  scan
+  modules plan --title "..." --deliverable "..." [--deps a,b]
+  modules list|dispatch|cancel
+  decide feasibility|request|accept|show|set
+  deliver pack
 `);
 }
 
@@ -114,7 +146,17 @@ function cmdTicket(repo, args) {
   }
   if (sub === 'list') {
     const status = argVal(args, '--status') || undefined;
-    console.log(JSON.stringify(listTickets(td, { status }), null, 2));
+    const listed = listTickets(td, { status });
+    console.log(JSON.stringify({
+      version: listed.version,
+      count: listed.count,
+      tickets: listed.tickets.map((t) => ({
+        id: t.id,
+        title: t.title,
+        status: t.status,
+        writeback: digestTicket(t),
+      })),
+    }, null, 2));
     return;
   }
   if (sub === 'assign') {
@@ -150,9 +192,19 @@ function cmdTicket(repo, args) {
       ticketId: argVal(args, '--id'),
       kind: argVal(args, '--kind'),
       summary: argVal(args, '--summary') || '',
+      conclusion: argVal(args, '--conclusion') || '',
+      gap: argVal(args, '--gap') || '',
+      deliverable: argVal(args, '--deliverable') || '',
+      stage: argVal(args, '--stage') || '',
       attention: argVal(args, '--attention') || null,
     });
-    console.log(JSON.stringify(result, null, 2));
+    console.log(JSON.stringify({
+      ok: true,
+      role: 'router',
+      routerMustNotImplement: true,
+      writeback: digestTicket(result.ticket),
+      sponsorInterrupt: false,
+    }, null, 2));
     return;
   }
   if (sub === 'ask-sponsor') {
@@ -168,7 +220,8 @@ function cmdTicket(repo, args) {
   }
   console.error(`usage: team ticket create|list|assign|report|ask-sponsor|dispatch
   dispatch --title "..." [--goal "..."] [--worker id] [--session 名] [--host codex|chatgpt|zcode|cursor|dsh]
-  report --kind ${REPORT_KINDS.join('|')} [--attention "..."]`);
+  report --kind ${REPORT_KINDS.join('|')} [--conclusion 一行] [--gap 一行] [--deliverable 路径]
+  禁止回灌日志或 diff。--attention 不会打断赞助人。`);
   process.exitCode = 1;
 }
 
@@ -248,6 +301,7 @@ function cmdStatus(repo, args) {
     return;
   }
   const snap = buildStatusJson(repo, td);
+  syncSponsorHandoff(repo, td, snap);
   if (args.includes('--json')) {
     console.log(JSON.stringify(snap, null, 2));
     return;
@@ -605,6 +659,149 @@ function cmdRun(repo, args) {
   }
 }
 
+function requireTeam(repo) {
+  const td = teamDir(repo);
+  if (!fs.existsSync(td)) {
+    console.error('no .team — run team init');
+    process.exitCode = 2;
+    return null;
+  }
+  return td;
+}
+
+function cmdIntake(repo, args) {
+  if (!requireTeam(repo)) return;
+  const result = intakeGoal(repo, teamDir(repo), {
+    goal: argVal(args, '--goal'),
+    title: argVal(args, '--title') || '',
+    acceptance: argAll(args, '--accept'),
+    nonGoals: argAll(args, '--non-goal'),
+    revise: args.includes('--revise'),
+    verdict: argVal(args, '--verdict') || '',
+    reason: argVal(args, '--reason') || '',
+    risk: argVal(args, '--risk') || '',
+    scope: argVal(args, '--scope') || '',
+    irreversible: args.includes('--irreversible'),
+    conflict: args.includes('--conflict'),
+    decide: args.includes('--decide') || !!argVal(args, '--verdict'),
+  });
+  console.log(JSON.stringify(result, null, 2));
+}
+
+function cmdScan(repo) {
+  if (!requireTeam(repo)) return;
+  console.log(JSON.stringify(scanRepo(repo, teamDir(repo)), null, 2));
+}
+
+function cmdModules(repo, args) {
+  if (!requireTeam(repo)) return;
+  const sub = args[0];
+  if (sub === 'plan') {
+    const deps = (argVal(args, '--deps') || '').split(',').map((s) => s.trim()).filter(Boolean);
+    console.log(JSON.stringify(planModule(teamDir(repo), {
+      id: argVal(args, '--id') || '',
+      title: argVal(args, '--title'),
+      deliverable: argVal(args, '--deliverable') || '',
+      deps,
+    }), null, 2));
+    return;
+  }
+  if (sub === 'list') {
+    const snap = buildStatusJson(repo, teamDir(repo));
+    console.log(JSON.stringify({
+      parent: snap.board.parent,
+      modules: snap.modules,
+    }, null, 2));
+    return;
+  }
+  if (sub === 'dispatch') {
+    console.log(JSON.stringify(dispatchModules(repo, teamDir(repo), {
+      host: argVal(args, '--host') || 'generic',
+      dryRun: args.includes('--dry-run'),
+      spawn: !args.includes('--no-spawn'),
+    }), null, 2));
+    return;
+  }
+  if (sub === 'cancel') {
+    console.log(JSON.stringify(cancelModule(teamDir(repo), argVal(args, '--id')), null, 2));
+    return;
+  }
+  console.error('usage: team modules plan|list|dispatch|cancel');
+  process.exitCode = 1;
+}
+
+function cmdDecide(repo, args) {
+  if (!requireTeam(repo)) return;
+  const sub = args[0];
+  const rest = args.slice(1);
+  if (sub === 'feasibility') {
+    console.log(JSON.stringify(decideFeasibility(teamDir(repo), {
+      verdict: argVal(rest, '--verdict') || '',
+      reason: argVal(rest, '--reason') || '',
+      risk: argVal(rest, '--risk') || '',
+      scope: argVal(rest, '--scope') || '',
+      irreversible: rest.includes('--irreversible'),
+      conflict: rest.includes('--conflict'),
+    }), null, 2));
+    return;
+  }
+  if (sub === 'request') {
+    console.log(JSON.stringify(decideRequest(teamDir(repo), {
+      id: argVal(rest, '--id') || '',
+      moduleId: argVal(rest, '--module') || '',
+      kind: argVal(rest, '--kind') || '',
+      summary: argVal(rest, '--summary') || '',
+      from: argVal(rest, '--from') || '',
+      verdict: argVal(rest, '--verdict') || '',
+      reason: argVal(rest, '--reason') || '',
+      worker: argVal(rest, '--worker') || '',
+      session: argVal(rest, '--session') || '',
+      sponsorOk: rest.includes('--sponsor-ok'),
+    }), null, 2));
+    return;
+  }
+  if (sub === 'accept') {
+    console.log(JSON.stringify(decideAccept(repo, teamDir(repo), {
+      moduleId: argVal(rest, '--module') || '',
+      met: argAll(rest, '--met'),
+      missing: argAll(rest, '--missing'),
+      conclusion: argVal(rest, '--conclusion') || '',
+      deliverable: argVal(rest, '--deliverable') || '',
+    }), null, 2));
+    return;
+  }
+  if (sub === 'show') {
+    console.log(JSON.stringify(showDecision(teamDir(repo)), null, 2));
+    return;
+  }
+  if (sub === 'set') {
+    console.log(JSON.stringify(setPolicy(teamDir(repo), {
+      passLine: argVal(rest, '--pass-line'),
+      mustAsk: argVal(rest, '--must-ask') || '',
+      threshold: argVal(rest, '--threshold') || '',
+      profile: argVal(rest, '--profile') || '',
+    }), null, 2));
+    return;
+  }
+  console.error('usage: team decide feasibility|request|accept|show|set');
+  process.exitCode = 1;
+}
+
+function cmdDeliver(repo, args) {
+  const td = teamDir(repo);
+  if (!fs.existsSync(td)) {
+    console.error('no .team — run team init');
+    process.exitCode = 1;
+    return;
+  }
+  if (args[0] !== 'pack') {
+    console.error('usage: team deliver pack');
+    process.exitCode = 1;
+    return;
+  }
+  console.log(JSON.stringify(deliverPack(repo, td), null, 2));
+}
+
 function main() {
   const args = process.argv.slice(2);
   const cmd = args[0];
@@ -671,6 +868,11 @@ function main() {
     if (cmd === 'engage') return cmdEngage(repo, args.slice(1));
     if (cmd === 'ticket') return cmdTicket(repo, args.slice(1));
     if (cmd === 'parallel') return cmdParallel(repo, args.slice(1));
+    if (cmd === 'intake') return cmdIntake(repo, args.slice(1));
+    if (cmd === 'scan') return cmdScan(repo);
+    if (cmd === 'modules') return cmdModules(repo, args.slice(1));
+    if (cmd === 'decide') return cmdDecide(repo, args.slice(1));
+    if (cmd === 'deliver') return cmdDeliver(repo, args.slice(1));
     usage();
     process.exitCode = 1;
   } catch (e) {

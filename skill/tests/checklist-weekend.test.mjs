@@ -1,6 +1,6 @@
 /**
  * Weekend checklist + engage loop acceptance (tests first):
- * (a) ticket → ask-sponsor
+ * (a) worker attention 不进 ask-sponsor；过线 decide 才 flush
  * (b) engage out --live → HANDOFF has host/engageId/brief/takeover; state matches file
  * (c) status --json personQueue（ticket 等人 + 外包中）
  * (d) handoff in → 已交回标记 + deliver/in 提示
@@ -67,7 +67,7 @@ test('engage reserves paths before dispatch and can publish a staged handoff', (
   assert.equal(exec('engage', 'start', '--id', id).status, 0);
 });
 
-test('(a) ticket create → report attention → ask-sponsor flush', () => {
+test('(a) worker attention stays off the sponsor queue; over-line decide flushes', () => {
   const dir = fixture();
   const c = run(dir, ['ticket', 'create', '--title', '验收 Ticket', '--goal', 'ask-sponsor']);
   assert.equal(c.status, 0, c.stderr + c.stdout);
@@ -91,6 +91,24 @@ test('(a) ticket create → report attention → ask-sponsor flush', () => {
     '选 A 还是 B？',
   ]);
   assert.equal(rep.status, 0, rep.stderr + rep.stdout);
+  const card = JSON.parse(rep.stdout);
+  assert.equal(card.sponsorInterrupt, false);
+  assert.equal(card.writeback.gap, '选 A 还是 B？');
+
+  const quiet = run(dir, ['ticket', 'ask-sponsor', '--peek', '--json']);
+  assert.equal(quiet.status, 0, quiet.stderr + quiet.stdout);
+  assert.equal(JSON.parse(quiet.stdout).count, 0);
+
+  const line = run(dir, [
+    'decide',
+    'request',
+    '--kind',
+    'goal-conflict',
+    '--summary',
+    '选 A 还是 B？',
+  ]);
+  assert.equal(line.status, 0, line.stderr + line.stdout);
+  assert.equal(JSON.parse(line.stdout).escalated, true);
 
   const ask = run(dir, ['ticket', 'ask-sponsor', '--json']);
   assert.equal(ask.status, 0, ask.stderr + ask.stdout);
@@ -180,7 +198,8 @@ test('(c) status --json personQueue lists ticket + engage waiting', () => {
   const j = JSON.parse(r.stdout);
   assert.equal(j.schemaVersion, 1);
   assert.ok(Array.isArray(j.personQueue), 'personQueue must be an array');
-  assert.ok(j.personQueue.some((p) => p.ticketId === 'T-001' || p.id === 'T-001'));
+  // Worker --attention is a one-line gap, not a sponsor interrupt.
+  assert.equal(j.personQueue.some((p) => p.ticketId === 'T-001'), false);
   assert.ok(j.personQueue.some((p) => p.engageId === 'E-Q' || (p.id === 'E-Q' && p.source === 'engage')));
   assert.ok(j.engagements.some((e) => e.id === 'E-Q' && e.state === 'out'));
 });
@@ -302,8 +321,7 @@ test('T-003: status distinguishes open/working/ready; note keeps stage; done clo
   assert.deepEqual(snap.ticketSummary.ids.ready, ['T-003']);
   assert.equal(snap.ticketSummary.labels.ready, '待验收');
   const ticketItems = snap.personQueue.filter((p) => p.source === 'ticket');
-  assert.equal(ticketItems.length, 1);
-  assert.equal(ticketItems[0].ticketId, 'T-003');
+  assert.equal(ticketItems.length, 0);
 
   const human = exec('status').stdout;
   assert.match(human, /Tickets: 待办 1 · 执行中 1 · 待验收 1 \(共 3\)/);

@@ -6,6 +6,13 @@ import { loadLeases, pruneExpired } from './lease.mjs';
 import { loadQueue } from './gate.mjs';
 import { buildTicketPersonQueue, loadTickets } from './router.mjs';
 import { consumeReturnMarkers } from './engage-schema.mjs';
+import {
+  buildWritebacks,
+  deriveModules,
+  planNeedsConfirm,
+  rollupParent,
+} from './pm-files.mjs';
+import { decisionSnapshot } from './orchestrator.mjs';
 
 /** Board may use draft|pending_integrate; JSON contract is ready|in_progress|blocked|done|cancelled */
 function mapOrgState(state) {
@@ -110,6 +117,27 @@ export function buildStatusJson(repoRoot, teamDir) {
       waitingOn: 'sponsor',
     })),
   ];
+  if (planNeedsConfirm(teamDir)) {
+    personQueue.unshift({
+      kind: 'plan-confirm',
+      interrupt: 'plan-confirm',
+      id: 'goal',
+      summary: '确认一次计划',
+      source: 'plan',
+      waitingOn: 'sponsor',
+    });
+  }
+
+  const modules = deriveModules(teamDir);
+  const parent = {
+    id: 'goal',
+    parentId: null,
+    title: charter.goal || charter.title || '',
+    status: rollupParent(modules),
+  };
+  const longform = ['CHARTER.md', 'ARCHITECTURE.md', 'DELIVER.md', 'scan.json', 'decision.json']
+    .filter((name) => fs.existsSync(path.join(teamDir, name)))
+    .map((name) => `.team/${name}`);
 
   return {
     schemaVersion: 1,
@@ -151,7 +179,18 @@ export function buildStatusJson(repoRoot, teamDir) {
     needsSponsor,
     /** T-003: Ticket 阶段汇总（加法字段；桌宠只读 personQueue，语义不变） */
     ticketSummary: buildTicketSummary(teamDir),
-    /** 等人 / 外包中 — ticket + engage 合一摘要（桌宠只读） */
+    /** 等人 / 外包中 — 赞助人只被 plan-confirm、过线决策、验收未达预期打断 */
     personQueue,
+    /** 目标为父、模块为子。状态 queued|in-progress|for-review|done|canceled */
+    modules,
+    board: {
+      parent,
+      childIds: modules.map((m) => m.id),
+    },
+    /** Worker→Router 短回写。没有日志、没有 diff。 */
+    writebacks: buildWritebacks(teamDir),
+    decision: decisionSnapshot(teamDir),
+    /** 长说明在这些路径，不要把正文倒进聊天。 */
+    longform,
   };
 }

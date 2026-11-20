@@ -43,11 +43,30 @@ export function renderHumanStatus(snapshot, { board, teamDir } = {}) {
     lines.push('待赞助人: （无）');
   }
   if (snapshot.personQueue?.length) {
-    lines.push('等人队列 (personQueue):');
+    lines.push('赞助人打断 (personQueue):');
     for (const p of snapshot.personQueue) {
-      lines.push(`  - [${p.kind}] ${p.id}: ${p.summary || p.title || ''}`);
+      lines.push(`  - [${p.interrupt || p.kind}] ${p.id}: ${p.summary || p.title || ''}`);
+    }
+  } else {
+    lines.push('赞助人打断: （无）');
+  }
+  if (snapshot.board?.parent) {
+    lines.push(`目标 [${snapshot.board.parent.status}] ${snapshot.board.parent.title || ''}`);
+  }
+  if (snapshot.modules?.length) {
+    lines.push('模块:');
+    for (const m of snapshot.modules) {
+      const gap = m.gap ? ` 缺口:${m.gap}` : '';
+      lines.push(`  - ${m.id} [${m.status}] ${m.title} → ${m.deliverable || '—'}${gap}`);
     }
   }
+  if (snapshot.writebacks?.length) {
+    lines.push('回写:');
+    for (const w of snapshot.writebacks) {
+      lines.push(`  - ${w.ticketId} [${w.stage}] ${w.conclusion || '—'}${w.gap ? ` 缺口:${w.gap}` : ''}${w.deliverable ? ` ${w.deliverable}` : ''}`);
+    }
+  }
+  if (snapshot.longform?.length) lines.push(`长说明（不要贴进聊天）: ${snapshot.longform.join(' ')}`);
   lines.push('');
 
   // 3. 领域 / 会话写集

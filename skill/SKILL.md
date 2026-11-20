@@ -1,69 +1,110 @@
 ---
 name: pm
-description: 跨工具 PM 控制面（触发 /pm 或 $pm）。默认角色=Router：只派工不亲手执行。Ticket Router、路径租约、合入门禁、外包 engage。用户说 /pm、$pm 或「接管项目」时启用。
+description: 跨工具 PM 控制面（触发 /pm 或 $pm）。默认角色=Router：长期协调者，只派工、收短回写、做决策，不亲手执行。用户说 /pm、$pm 或「接管项目」时启用。
 ---
 
 # /pm · $pm 操作卡
 
 Agent 先读本卡即可开工；完整跨宿主契约见 [UNIVERSAL.md](UNIVERSAL.md)。用户是赞助人。
 
-**`$pm` / `/pm` 默认角色 = Router（L1）。** 禁止在本会话亲自写业务、开仿真、逛淘宝；必须 `ticket dispatch`（或 create+assign+open）到**命名 Worker 会话**后再只盯 status / ask-sponsor。
+**`$pm` / `/pm` 默认角色 = Router（L1）。** 长期会话只接目标、派工、收短回写、做决策、汇报。禁止在本会话写业务、读实现 diff、开仿真、逛淘宝。一模块一个命名 Worker。
 
-## 接手三步
+## 编排门
 
 1. 无 `.team/` → `team init`
-2. 有状态 → `team status --json`（看 Ticket / 租约 / engage / `personQueue`）
-3. 新目标 → `team plan "<goal>"` → **仅此一步等人** `team confirm` → **立刻派工**（见下），不要自己开始实现
+2. `team status --json`（看 `modules` / `board` / `writebacks` / `personQueue` / `longform`）
+3. `team intake` → `team decide feasibility` → `team scan` → `team modules plan`
+4. **只一次** `team confirm`（赞助人确认计划）
+5. `team modules dispatch` 后停止实现。进度只看 status。验收用 `team decide accept`，通过后 `team deliver pack`
 
-写文件前必须有覆盖写集的有效租约；重叠则停写。Worker **禁止**直聊赞助人；需要拍板时用 `ticket report --attention`，由 Router 汇总后 `ticket ask-sponsor`。
+长说明在 `.team/*.md`。聊天里不要粘贴 diff、日志或这些文档的正文。
 
-## Router 收到目标 → 派工（硬流程）
+## 赞助人只问三次
+
+| 打断 | 何时 | 不打断 |
+|---|---|---|
+| `plan-confirm` | 计划齐了还没 confirm | 扫描、拆模块、进度 |
+| `decision-escalation` | 过了 `decision.json` 的线 | 租约、范围外、加需求（默认线下） |
+| `accept-gap` | 验收未达预期 | for-review、reached、外包进行中 |
+
+## 决策档
+
+改 `.team/decision.json`，或 `team decide set`。这是策略档，不是模型服务。
+
+```json
+{
+  "profile": "admin-default",
+  "passLine": 4,
+  "mustAsk": ["irreversible", "goal-conflict"],
+  "acceptanceThreshold": "all-criteria",
+  "severity": { "lease": 1, "out-of-scope": 2, "add-requirement": 3, "irreversible": 5, "goal-conflict": 5 }
+}
+```
+
+`passLine` 用 `4` / `admin`（管理员拍板）或 `1` / `sponsor`（几乎都问人）。把 `out-of-scope` 的 severity 调到 passLine 以上，越界请求才会进 personQueue。
+
+## 短回写
 
 ```bash
-# 一键：create + assign + 物化命名 Worker PROMPT + handoff takeover
+team ticket report --id T-001 --kind ready \
+  --conclusion "接口可调用" --gap "" --deliverable src/a.mjs
+```
+
+`writebacks[]` 只有 `ticketId`、`stage`、`conclusion`、`gap`、`deliverable`。多行、超长、`diff --git`、代码围栏会被拒绝。`--attention` 不会问赞助人。
+
+## 派工
+
+```bash
+team modules dispatch --host chatgpt
+# 或单张：
 node <pm>/bin/team.mjs ticket dispatch \
   --title "能力切片名" --goal "验收条件" \
   --session "可见会话树里的名字" --worker w-slice \
-  --host chatgpt   # 或 codex|zcode|cursor|dsh
+  --host chatgpt
 ```
 
-然后：
-
-1. 若宿主已开窗 → 确认 Worker 会话标题正确  
-2. 若 Codex/ChatGPT/Zcode **不能真开窗** → 原样告诉赞助人：`请新开 Worker 会话粘贴` + `dispatch` 输出的 `humanNext` / PROMPT 路径  
-3. Router **只**跑 `team status` / `ticket ask-sponsor`；**不得**声称自己去实现、采购、仿真
+宿主不能开窗时，告诉赞助人：`请新开 Worker 会话粘贴` + `humanNext` / PROMPT 路径。然后只盯 status。
 
 ### Router 禁令（速记）
 
 | 禁止 | 正确做法 |
 |---|---|
-| 本会话写业务文件 | `ticket dispatch` → Worker |
-| 本会话开仿真 / 逛淘宝 | 开命名 Worker（如「淘宝选型」「仿真」）并 assign |
-| 跳过 Ticket 直接干活 | 先 create/dispatch 再让 Worker claim/lease |
-| Worker 直聊赞助人 | `report --attention` → Router `ask-sponsor` |
+| 本会话写业务文件或读 diff | `modules dispatch` → Worker 短回写 |
+| 本会话开仿真 / 逛淘宝 | 开命名 Worker 并 assign |
+| 把日志贴进 Router 聊天 | 长文留在 `.team/`，聊天只报短卡 |
+| Worker 直聊赞助人 | 线下 `decide request`；过线才 `ask-sponsor` |
 
 ## 最小命令表
 
 | 意图 | 命令 |
 |---|---|
 | init | `team init` |
+| 接目标 | `team intake --goal "..." --accept "..."` |
+| 可行性 | `team decide feasibility [--verdict do\|narrow\|dont] [--reason 一行] [--irreversible]` |
+| 摸项目 | `team scan` |
+| 拆模块 | `team modules plan --title "..." --deliverable 路径 [--deps id]` |
+| 确认一次 | `team confirm` |
+| 派工 | `team modules dispatch` 或 `team ticket dispatch` |
+| 执行者请求 | `team decide request --module m --kind lease\|out-of-scope\|add-requirement --summary 一行` |
+| 管理员裁决 | `team decide request --id D-001 --verdict approve\|reject\|reassign` |
+| 验收 | `team decide accept --module m --met "验收条目"` |
+| 交付包 | `team deliver pack` |
+| 策略档 | `team decide set --pass-line 4 --threshold all-criteria` |
 | status | `team status` / `team status --json` |
-| 一键派工 | `team ticket dispatch --title … --session … --host …` |
-| ticket | `team ticket create` · `assign` · `report` · `list` |
+| ask-sponsor | `team ticket ask-sponsor [--json]` |
 | lease | `team lease-acquire --owner <id> --paths a,b` · `team lease-release --owner <id>` |
 | engage | `team engage new` · `out [--live]` · `start` · `returned` · `deliver` · `in` |
-| ask-sponsor | `team ticket ask-sponsor [--json]` |
-| 开窗 | `team sessions open [--host …] [--dry-run]` |
 
 ```bash
 node <pm>/bin/team.mjs init
+node <pm>/bin/team.mjs intake --goal "可验收的目标" --accept "有一条可核对的结果"
+node <pm>/bin/team.mjs decide feasibility
 node <pm>/bin/team.mjs status --json
-node <pm>/bin/team.mjs ticket dispatch --title "落地" --goal "..." --session 执行 --host codex
-node <pm>/bin/team.mjs ticket create --title "落地" --goal "..."
-node <pm>/bin/team.mjs ticket assign --id T-001 --worker w1 --session 执行
+node <pm>/bin/team.mjs modules dispatch --host codex
+node <pm>/bin/team.mjs ticket report --id T-001 --kind ready --conclusion "完成" --deliverable src/a.mjs
+node <pm>/bin/team.mjs decide accept --module m-a --met "有一条可核对的结果"
+node <pm>/bin/team.mjs deliver pack
 node <pm>/bin/team.mjs lease-acquire --owner w1:T-001 --paths src/a.mjs
-node <pm>/bin/team.mjs ticket report --id T-001 --kind blocked --attention "选 A 还是 B？"
-node <pm>/bin/team.mjs ticket ask-sponsor --json
 node <pm>/bin/team.mjs engage out --id E-001 --live
 ```
 
@@ -71,10 +112,11 @@ node <pm>/bin/team.mjs engage out --id E-001 --live
 
 ## 纪律速记
 
-- **主路径**：Ticket Router（`dispatch` 或 `create → assign → report → ask-sponsor`）；board `claim`/`submit` 可用但不双主。
-- **外包**：`engage out --live` 派到外工具；交回后 `deliver` → `in`；接包方 / L3 不直聊赞助人。
+- **主路径**：编排门（intake → feasibility → scan → plan → 一次 confirm → dispatch → accept → deliver）。board `claim`/`submit` 可用但不双主。
+- **任务板**：目标是父，模块是子。状态 `queued` / `in-progress` / `for-review` / `done` / `canceled`。子任务都 done（或 canceled）父才 done。
+- **外包**：`engage out --live` 派到外工具；交回后 `deliver` → `in`。交回写 HANDOFF kind `returned`。进度不刷桌宠。
 - **开窗**：`sessions open` = 物化工作包，不承诺「已创建 DSH 子会话」。
-- **禁止**让用户粘贴大段命令；装好 skill 后用户一句：`/pm 接管这个项目：…` 或 `$pm …`（触发后你仍是 Router，要派 Worker）。
+- **禁止**让用户粘贴大段命令；装好 skill 后用户一句：`/pm 接管这个项目：…` 或 `$pm …`。
 
 ## 安装
 
