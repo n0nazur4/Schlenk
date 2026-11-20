@@ -37,6 +37,20 @@ function pathOverlaps(x, y) {
   return false;
 }
 
+/** True when a changed file sits under a lease glob. Empty prefix covers the repo. */
+export function pathCovered(globs, file) {
+  const f = String(file || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  if (!f) return false;
+  for (const g of globs || []) {
+    const raw = String(g).replace(/\\/g, '/');
+    if (raw === f) return true;
+    const px = prefixOf(raw);
+    if (!px) return true;
+    if (f === px || f.startsWith(`${px}/`)) return true;
+  }
+  return false;
+}
+
 function overlaps(a, b) {
   for (const x of a) {
     for (const y of b) {

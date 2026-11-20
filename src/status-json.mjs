@@ -6,6 +6,7 @@ import { loadLeases, pruneExpired } from './lease.mjs';
 import { loadQueue } from './gate.mjs';
 import { buildTicketPersonQueue, loadTickets } from './router.mjs';
 import { consumeReturnMarkers } from './engage-schema.mjs';
+import { gitStatusLine } from './git-maint.mjs';
 import {
   buildWritebacks,
   deriveModules,
@@ -192,5 +193,7 @@ export function buildStatusJson(repoRoot, teamDir) {
     decision: decisionSnapshot(teamDir),
     /** 长说明在这些路径，不要把正文倒进聊天。 */
     longform,
+    /** 一行：分支、脏不脏、相对 main 超前落后。没有 diff。 */
+    git: gitStatusLine(repoRoot),
   };
 }
