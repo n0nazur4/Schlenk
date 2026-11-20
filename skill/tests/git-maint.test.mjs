@@ -50,6 +50,7 @@ function repo() {
   assert.equal(git(dir, ['init', '-b', 'main']).status, 0);
   assert.equal(git(dir, ['config', 'user.email', 't@t']).status, 0);
   assert.equal(git(dir, ['config', 'user.name', 't']).status, 0);
+  assert.equal(git(dir, ['config', 'core.autocrlf', 'false']).status, 0);
   fs.writeFileSync(path.join(dir, 'README.md'), '# t\n');
   assert.equal(git(dir, ['add', 'README.md']).status, 0);
   assert.equal(git(dir, ['commit', '-m', 'init']).status, 0);
@@ -161,7 +162,8 @@ test('git land merges only after reached, and a failing gate does not merge', ()
   assert.equal(landed.escalated, false);
   assert.equal(sha(dir, 'main'), landed.sha);
   assert.notEqual(landed.sha, before);
-  assert.equal(fs.readFileSync(path.join(dir, 'src', 'a.mjs'), 'utf8'), 'export const a = 1;\n');
+  const landedFile = fs.readFileSync(path.join(dir, 'src', 'a.mjs'), 'utf8').replace(/\r\n/g, '\n');
+  assert.equal(landedFile, 'export const a = 1;\n');
   assert.equal(git(dir, ['log', '-1', '--format=%s']).stdout.trim(), 'land m-slice: 验收达到预期');
   const queue = JSON.parse(fs.readFileSync(path.join(dir, '.team', 'integrate-queue.json'), 'utf8'));
   assert.ok(queue.items.some((item) => item.nodeId === 'm-slice' && item.state === 'accepted'));
