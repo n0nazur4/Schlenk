@@ -17,10 +17,22 @@ test('SKILL.md frontmatter is name pm with /pm trigger text', () => {
   const md = fs.readFileSync(path.join(skillSrc, 'SKILL.md'), 'utf8');
   assert.match(md, /^---\r?\nname:\s*pm\r?\n/m);
   assert.match(md, /\/pm/);
+  assert.match(md, /\$pm/);
+  assert.match(md, /@pm/);
   assert.match(md, /init/);
   assert.match(md, /ask-sponsor/);
   assert.match(md, /lease-acquire/);
   assert.match(md, /engage/);
+});
+
+test('Codex UI metadata names the skill and the $pm mention', () => {
+  const yaml = fs.readFileSync(path.join(skillSrc, 'agents', 'openai.yaml'), 'utf8');
+  assert.match(yaml, /^interface:\r?\n/m);
+  assert.match(yaml, /display_name:\s*"PM"/);
+  assert.match(yaml, /default_prompt:.*\$pm/);
+  const short = yaml.match(/short_description:\s*"([^"]+)"/);
+  assert.ok(short, 'short_description');
+  assert.ok(short[1].length >= 25 && short[1].length <= 64, short[1]);
 });
 
 test('_install.mjs --skill pm links into host skills dir', () => {

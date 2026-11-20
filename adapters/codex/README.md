@@ -17,7 +17,7 @@ node "$pm\adapters\_install.mjs" --host codex --repo (Get-Location).Path
 team status --json
 ```
 
-Codex 技能目录为 `%USERPROFILE%\.codex\skills\pm`（slash：`/pm`）。首次安装可运行 `npm run install:pm` 或 `node "$pm\adapters\_install.mjs" --host codex --skill pm`。已有指向源码 `skill/` 的 junction 时，新会话会直接读取该目录。开工先读 [UNIVERSAL.md](../../skill/UNIVERSAL.md) 和 [SKILL.md](../../skill/SKILL.md)。
+Codex 从 `%USERPROFILE%\.codex\skills\pm` 和 `%USERPROFILE%\.agents\skills\pm` 读取本技能（`name: pm`）。CLI 的触发词是 `$pm`；交互里的 `/skills` 只列出技能，`/pm` 会报 unrecognized command。桌面输入框用 `@` 选 PM，插入的仍是 `$pm` 提及。侧栏芯片来自 `skill/agents/openai.yaml`。首次安装运行 `npm run install:pm`，或 `node "$pm\adapters\_install.mjs" --host codex --skill pm`。已有指向源码 `skill/` 的 junction 时，新会话直接读该目录。开工先读 [UNIVERSAL.md](../../skill/UNIVERSAL.md) 和 [SKILL.md](../../skill/SKILL.md)。
 
 ## 从 Cursor 接手已有项目
 
