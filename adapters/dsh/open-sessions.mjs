@@ -90,7 +90,7 @@ export function openSessions(repo, opts = {}) {
   }
 
   const sync = syncConsumer(repo);
-  const registry = materializeSessionPacks(repo, sessions);
+  const registry = materializeSessionPacks(repo, sessions, { host });
   const launch = openHosts(repo, registry, { host, spawn: doSpawn });
 
   const proof = {

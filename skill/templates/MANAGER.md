@@ -26,7 +26,7 @@
 
 - **接需求**：先做需求深拆（目标/非目标/验收/未知项），写 `.team/CHARTER.md`；用户确认后再拆任务。
 - **拆任务**：一个可验收结果一任务；写集尽量窄；跨模块用 `--module a,b`；提交任务书。
-- **派单**：`dispatch` → 读 `.team/local/sessions/T-00x.md` 全文 → 开执行会话（`cwd` = 任务工作树）→ `link` 记录会话 id。
+- **派单**：`ticket dispatch` 写出短工作包 `.team/dsh-open/<worker>.md`，交给新的独占执行会话。不要把简报全文放进 prompt。
 - **返工**：`reject` + 向同一执行会话发消息。
 - **验收**：`integrate` → `accept`；需要人工的加 `--human-ok`。
 - **冲突**：`arbitrate`，按 PROTOCOL 条款裁决；未裁决前停写重叠路径。

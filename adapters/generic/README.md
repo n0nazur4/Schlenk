@@ -16,7 +16,7 @@ node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host generic 
 ## Manager / 执行者
 
 1. Manager：工作区 = 产品仓根；读 `.team/MANAGER.md`；`node .team/tools/team.mjs status` / `doctor`。
-2. 派单：`dispatch --id T-00x` → 用输出的 cwd + `.team/local/sessions/T-00x.md` 开执行会话。
+2. 派单：`team ticket dispatch` 写出短工作包 `.team/dsh-open/<worker>.md`。新会话只贴这份包，不要把简报全文放进 prompt。
 3. 可选：`node .../services/manager-daemon.mjs start --cwd <产品仓>`。
 
 ## 控制面真相

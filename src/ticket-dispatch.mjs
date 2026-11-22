@@ -13,6 +13,7 @@ import { addNode, loadBoard, saveBoard } from './board.mjs';
 import { createTicket, assignTicket, reportTicket } from './router.mjs';
 import { writeSessionsManifest } from './sessions-from-board.mjs';
 import { materializeSessionPacks, openHosts } from './spawn-hosts.mjs';
+import { DO_NOT_FORK_TRANSCRIPT, DO_NOT_READ_SKILL } from './exclusive-pack.mjs';
 import { takeoverLine } from '../adapters/aipet/handoff.mjs';
 
 const PASTE_HOSTS = new Set(['codex', 'chatgpt', 'zcode', 'generic', 'claude']);
@@ -38,6 +39,8 @@ function workerPromptHint({ ticketId, title, goal, sessionLabel }) {
     `回写只许一行：team ticket report --id ${ticketId} --kind progress|ready --conclusion "结论" --gap "缺口" --deliverable 路径`,
     '禁止把实现过程、长日志、代码 diff 回写给 Router。禁止直聊赞助人。',
     '做完 report --kind ready。越界或加需求用 team decide request，不要 --attention 问赞助人。',
+    DO_NOT_READ_SKILL,
+    DO_NOT_FORK_TRANSCRIPT,
   ]
     .filter(Boolean)
     .join('\n');
@@ -190,6 +193,7 @@ export function dispatchTicket(repo, td, opts = {}) {
       },
     ],
     {
+      host,
       promptExtra: [
         '## Router 派工（只读）',
         '',
@@ -272,6 +276,7 @@ export function dispatchTicket(repo, td, opts = {}) {
     humanNext,
     routerDuty: [
       'team status --json',
+      '回复不要粘贴整份 status JSON；看 .team/sponsor-handoff.json 的 seq 与 .team/handoff/SPONSOR-*.md',
       'team ticket ask-sponsor',
       '禁止亲自写业务文件 / 开仿真 / 逛淘宝采购落地',
     ],

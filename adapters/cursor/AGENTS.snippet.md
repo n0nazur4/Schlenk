@@ -2,7 +2,8 @@
 
 - 控制面：`.team/` + `node .team/tools/team.mjs`（源仓 `D:/01_Projects/Active/project-team-pm`）
 - **分会话**：Manager（根）/ Executor（任务 worktree）/ 可选 Integration — 见 `.team/CURSOR_SESSIONS.md` 与 `adapters/cursor/SESSIONS.md`
-- Manager：顶层 Agent；执行：新 Agent，cwd = worktree，prompt = `.team/local/sessions/T-00x.md`
+- Manager 是 Router。回复不要粘贴整份 `status --json`；看 `.team/sponsor-handoff.json` 的 `seq` 和 `.team/handoff/SPONSOR-*.md`。
+- 执行：新 Agent 的首条消息是短工作包 `.team/dsh-open/<worker>.md`（与 Codex、Zcode、DSH、Claude 同一份）。不要读 UNIVERSAL.md 或 SKILL.md。不要 fork，不要复制父会话转录。不要把 `.team/local/sessions/T-00x.md` 全文贴进 prompt。本适配只开已有的 Cursor 窗口（`cursor -n` 工作区），不另造 spawn API。
 - 决策：`.team/DECISIONS.md`；可选 `node .team/tools/managerd.mjs start --once`
 - 规则：`.cursor/rules/project-team.mdc`；技能：`~/.cursor/skills/pm`（`/pm`）→ 仓内 `skill/`
 - 开场模板：`.team/cursor-prompts/`（manager / executor / integration）

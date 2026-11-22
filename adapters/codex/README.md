@@ -17,7 +17,7 @@ node "$pm\adapters\_install.mjs" --host codex --repo (Get-Location).Path
 team status --json
 ```
 
-Codex 从 `%USERPROFILE%\.codex\skills\pm` 和 `%USERPROFILE%\.agents\skills\pm` 读取本技能（`name: pm`）。CLI 的触发词是 `$pm`；交互里的 `/skills` 只列出技能，`/pm` 会报 unrecognized command。桌面输入框用 `@` 选 PM，插入的仍是 `$pm` 提及。侧栏芯片来自 `skill/agents/openai.yaml`。首次安装运行 `npm run install:pm`，或 `node "$pm\adapters\_install.mjs" --host codex --skill pm`。已有指向源码 `skill/` 的 junction 时，新会话直接读该目录。开工先读 [UNIVERSAL.md](../../skill/UNIVERSAL.md) 和 [SKILL.md](../../skill/SKILL.md)。
+Codex 从 `%USERPROFILE%\.codex\skills\pm` 和 `%USERPROFILE%\.agents\skills\pm` 读取本技能（`name: pm`）。CLI 的触发词是 `$pm`；交互里的 `/skills` 只列出技能，`/pm` 会报 unrecognized command。桌面输入框用 `@` 选 PM，插入的仍是 `$pm` 提及。侧栏芯片来自 `skill/agents/openai.yaml`。首次安装运行 `npm run install:pm`，或 `node "$pm\adapters\_install.mjs" --host codex --skill pm`。已有指向源码 `skill/` 的 junction 时，新会话直接读该目录。Router 开工读一次 [UNIVERSAL.md](../../skill/UNIVERSAL.md) 和 [SKILL.md](../../skill/SKILL.md)。Worker 不要读这两份文件，只用 `.team/dsh-open/<worker>.md`。本仓不调用 `spawn_agent`；若要生成 spawn，必须传 `fork_turns: "none"`（缺省 `all` 会带上父对话，不要用 `all`），`message` 就是该工作包正文。
 
 ## 从 Cursor 接手已有项目
 
@@ -27,7 +27,7 @@ Codex 从 `%USERPROFILE%\.codex\skills\pm` 和 `%USERPROFILE%\.agents\skills\pm`
 
 ## 本仓派工
 
-新目标仓用 `team init` 初始化。需要建立项目章程时，Router 用 `team plan "目标"` 生成计划，获赞助人确认后运行 `team confirm`。优先一键派工：`team ticket dispatch --title "任务" --goal "验收条件" --session "实现任务名" --host codex`（create+assign+物化 PROMPT+handoff）。Codex 不能真开子窗时，按输出的 `humanNext` **请新开 Worker 会话粘贴** PROMPT；Router/`$pm` 会话禁止亲自实现。亦可分步：`ticket create` → `assign` → 再交接。
+新目标仓用 `team init` 初始化。需要建立项目章程时，Router 用 `team plan "目标"` 生成计划，获赞助人确认后运行 `team confirm`。优先一键派工：`team ticket dispatch --title "任务" --goal "验收条件" --session "实现任务名" --host codex`（create+assign+物化 PROMPT+handoff）。Codex 不能真开子窗时，按输出的 `humanNext` **请新开 Worker 会话粘贴** PROMPT。这份 PROMPT 是短工作包：不要读 UNIVERSAL.md 或 SKILL.md，不要 fork，不要复制父会话转录。若调用 `spawn_agent`，必须 `fork_turns: "none"`。Router/`$pm` 会话禁止亲自实现，回复里不要粘贴整份 `status --json`；看 `.team/sponsor-handoff.json` 的 `seq` 和 `.team/handoff/SPONSOR-*.md`。亦可分步：`ticket create` → `assign` → 再交接。
 
 Worker 在修改前执行 `team lease-acquire --owner w1:T-001 --paths src/example.mjs`，在写集内工作，完成后用 `team ticket report --id T-001 --kind ready --summary "改动和验证结果"` 回报并释放租约 `team lease-release --owner w1:T-001`。需要拍板时，用 `--kind blocked --attention "待决事项"` 报告，由 Router 运行 `team ticket ask-sponsor`。
 

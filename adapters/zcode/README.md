@@ -16,7 +16,7 @@ node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host zcode --
 ## Manager / 执行者
 
 1. Manager：工作区 = 产品仓根；读 `.team/MANAGER.md`；`node .team/tools/team.mjs status` / `doctor`。
-2. 派单：`dispatch --id T-00x` → 用输出的 cwd + `.team/local/sessions/T-00x.md` 开执行会话。
+2. 派单：`team ticket dispatch` 写出 `.team/dsh-open/<worker>.md`。把该文件作为 Agent 工具的 prompt（新会话 / `executeTurn`）。不要 `forkAssistant`，不要 `forkStableConversationAtMessage`。Worker 不要读 UNIVERSAL.md 或 SKILL.md，不要复制父会话转录。
 3. 可选：`node .../services/manager-daemon.mjs start --cwd <产品仓>`。
 
 ## 控制面真相

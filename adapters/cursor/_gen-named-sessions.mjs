@@ -106,13 +106,11 @@ const mgrExtra = `## 开场（可 @ 本文件）
 const execExtra = (id) => `## 开场
 
 \`\`\`text
-你是【Exec·${id}】。严格按本 worktree START_HERE 与 .team/local/sessions/${id}.md 执行：claim → 写集 → submit。
+你是【Exec·${id}】。只使用短工作包 .team/dsh-open/<worker>.md。
+不要读 UNIVERSAL.md 或 SKILL.md。不要 fork，不要复制父会话转录。
+不要把 .team/local/sessions/${id}.md 全文贴进 prompt。
 控制面：node D:/01_Projects/Active/ai-pet/.team/tools/team.mjs
 \`\`\`
-
-## 简报
-
-${fs.existsSync(path.join(pet, '.team/local/sessions', id + '.md')) ? fs.readFileSync(path.join(pet, '.team/local/sessions', id + '.md'), 'utf8') : '(缺简报)'}
 `;
 
 fs.writeFileSync(path.join(pet, 'START_HERE.md'), startHere(roles[0], mgrExtra), 'utf8');
