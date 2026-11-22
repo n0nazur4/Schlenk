@@ -9,7 +9,6 @@ const wt = {
   integration: 'D:/01_Projects/Active/ai-pet.team-worktrees/integration',
 };
 
-function read(p) { return fs.existsSync(p) ? fs.readFileSync(p, 'utf8') : ''; }
 function write(p, s) {
   fs.mkdirSync(path.dirname(p), { recursive: true });
   fs.writeFileSync(p, s.replace(/\r?\n/g, '\n'), 'utf8');
@@ -30,30 +29,26 @@ const integPrompt = `你是集成者：只做 merge/门禁/accept，不改业务
 先跑 node D:/01_Projects/Active/ai-pet/.team/tools/team.mjs status（控制面在仓根）。
 有「待验收」再 integrate；冲突走 ARB。详见本目录 START_HERE.md。`;
 
-function executorStart(id, briefPath, worktree) {
-  const brief = read(briefPath);
+function executorStart(id, worktree) {
   return `# START_HERE · Executor ${id}
 
 > **工作目录必须是本 worktree**：\`${worktree}\`
 > 控制面 CLI：\`node D:/01_Projects/Active/ai-pet/.team/tools/team.mjs\`
+> 首条消息只用短工作包 \`.team/dsh-open/<worker>.md\`。不要读 UNIVERSAL.md 或 SKILL.md。不要 fork，不要复制父会话转录。
 
 ## 你要做的
 
-1. 读下方「会话简报」全文（含 token）
-2. \`claim\` → 只改写集 → \`submit\`
+1. 只打开短工作包，不要把 \`.team/local/sessions/${id}.md\` 全文贴进 prompt
+2. 在租约内改文件，并用 \`ticket report\` 回写一行
 3. 不要改 .team/、不要 npm install、不要开子会话
 
 ## 一键开场（可整段复制到 Cursor Agent）
 
 \`\`\`text
-请严格按本 worktree 的 START_HERE.md 与下方会话简报执行任务 ${id}：
-先 claim，只在写集内改文件并提交，再 submit。
+你是执行会话 ${id}。只使用短工作包 .team/dsh-open/<worker>.md。
+不要读 UNIVERSAL.md 或 SKILL.md。不要 fork，不要复制父会话转录。
 所有 team 命令用控制面绝对路径 node D:/01_Projects/Active/ai-pet/.team/tools/team.mjs。
 \`\`\`
-
-## 会话简报（dispatch 生成）
-
-${brief || ('（缺少 sessions/' + id + '.md — 请先在仓根 team dispatch）')}
 `;
 }
 
@@ -84,8 +79,8 @@ pwsh -NoProfile -File .\\scripts\\open-cursor-sessions.ps1
 \`\`\`
 `);
 
-write(path.join(wt.t020, 'START_HERE.md'), executorStart('T-020', path.join(pet, '.team/local/sessions/T-020.md'), wt.t020));
-write(path.join(wt.t021, 'START_HERE.md'), executorStart('T-021', path.join(pet, '.team/local/sessions/T-021.md'), wt.t021));
+write(path.join(wt.t020, 'START_HERE.md'), executorStart('T-020', wt.t020));
+write(path.join(wt.t021, 'START_HERE.md'), executorStart('T-021', wt.t021));
 write(path.join(wt.integration, 'START_HERE.md'), `# START_HERE · Integration
 
 > 可选会话。控制面仍在仓根 \`${pet}\`。

@@ -26,6 +26,6 @@
 {{CLI}} accept --id T-001
 ```
 
-派子会话时：`subagent` 的 `cwd` 用任务工作树，prompt 用 `.team/local/sessions/T-001.md` 的全文。
+派子会话时：新会话只使用短工作包 `.team/dsh-open/<worker>.md`。不要把简报全文放进 `subagent(prompt=...)`。不要读 UNIVERSAL.md 或 SKILL.md。不要 fork，不要复制父会话转录。
 在任务工作树里执行时，用会话简报里的**控制面绝对路径**调用 CLI；工作树里的 `.team/tools/team.mjs` 可能落后于控制面。
 <!-- project-team:end -->

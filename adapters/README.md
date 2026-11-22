@@ -29,7 +29,7 @@ node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host codex --
 
 1. Adopt：`node <pm>/bin/team.mjs init ...`
 2. Manager：读 `.team/MANAGER.md`；可选 `managerd`
-3. 派单：`dispatch` → worktree cwd + sessions 简报
+3. 派单：`ticket dispatch` 物化短工作包 `.team/dsh-open/<worker>.md`。不要把简报全文放进 subagent 的 prompt。
 4. 决策：`.team/DECISIONS.md`；daemon 只排队
 5. 禁止把云端会话状态当唯一真相；不自动 push
 

@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { spawn, spawnSync } from 'node:child_process';
+import { exclusiveSuffix, isRouterPack } from './exclusive-pack.mjs';
 
 /** Optional known installs — last-resort candidates, not required. */
 const KNOWN_DSH_CANDIDATES = [
@@ -100,7 +101,7 @@ function writeUtf8(file, text) {
  * Materialize named session packs under repo + ~/.dsh/sessions/<ws>/project-team/
  * Honest name: 工作包 / 物化 — not "created a native DSH child session".
  */
-export function materializeSessionPacks(repo, sessions, { promptExtra = '' } = {}) {
+export function materializeSessionPacks(repo, sessions, { promptExtra = '', host = '' } = {}) {
   const teamOpen = path.join(repo, '.team', 'dsh-open');
   const wsRoot = dshSessionsRoot(repo);
   const slotRoot = path.join(wsRoot, 'project-team');
@@ -110,17 +111,18 @@ export function materializeSessionPacks(repo, sessions, { promptExtra = '' } = {
   const opened = [];
   for (const s of sessions) {
     const title = s.label || s.id;
-    const prompt = [
+    const head = [
       `# ${title}`,
       '',
       `> project-team 工作包 · id=${s.id} · role=${s.role || ''}`,
       '',
       s.promptHint || '',
       promptExtra ? `\n${promptExtra}\n` : '',
-      '',
-      '读 `.team/SESSIONS.md` 与 `team status`；勿让用户粘贴清单。',
-      '',
     ].join('\n');
+    const closing = isRouterPack(s.role)
+      ? '读 `.team/SESSIONS.md` 与 `team status`；勿让用户粘贴清单。'
+      : exclusiveSuffix(head, { role: s.role, host });
+    const prompt = `${head.trimEnd()}\n\n${closing}\n`;
 
     const localMd = path.join(teamOpen, `${s.id}.md`);
     writeUtf8(localMd, prompt);

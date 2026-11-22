@@ -33,7 +33,7 @@ node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host cursor -
 ## Manager / 执行者
 
 1. Manager：工作区 = 产品仓根；读 `.team/MANAGER.md`；`status` / `doctor`。
-2. 派单：`dispatch --id T-00x` → 新 Agent，cwd = 任务 worktree，prompt = sessions 简报。
+2. 派单：`team ticket dispatch` 写出短工作包 `.team/dsh-open/<worker>.md`。新 Agent 的首条消息就是这份包。不要读 UNIVERSAL.md 或 SKILL.md，不要复制父会话转录，不要把 `.team/local/sessions/T-00x.md` 全文贴进 prompt。本适配只开已有的 Cursor 窗口，不另造 spawn API。
 3. 记会话：`node .team/tools/team.mjs link T-00x --session <id>`。
 4. 可选守护：`node .team/tools/managerd.mjs start --cwd <仓> --once`。
 

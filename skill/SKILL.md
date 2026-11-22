@@ -17,7 +17,7 @@ Agent 先读本卡即可开工；完整跨宿主契约见 [UNIVERSAL.md](UNIVERS
 4. **只一次** `team confirm`（赞助人确认计划）
 5. `team modules dispatch` 后停止实现。进度只看 status。验收用 `team decide accept`，`reached` 后由管理员 `team git land`，再 `team deliver pack`
 
-长说明在 `.team/*.md`。聊天里不要粘贴 diff、日志或这些文档的正文。
+长说明在 `.team/*.md`。聊天里不要粘贴 diff、日志或这些文档的正文。回复里不要粘贴整份 `team status --json`。要看变化，看 `.team/sponsor-handoff.json` 的 `seq` 和 `.team/handoff/SPONSOR-*.md`。
 
 ## 赞助人只问三次
 
@@ -63,7 +63,9 @@ node <pm>/bin/team.mjs ticket dispatch \
   --host chatgpt
 ```
 
-宿主不能开窗时，告诉赞助人：`请新开 Worker 会话粘贴` + `humanNext` / PROMPT 路径。然后只盯 status。
+宿主不能开窗时，告诉赞助人：`请新开 Worker 会话粘贴` + `humanNext` / PROMPT 路径。然后只盯 status。回复里不要粘贴整份 JSON。
+
+物化出来的 Worker 包保持短。包里写明：不要读 `UNIVERSAL.md` 或 `SKILL.md`，不要 fork，不要复制父会话转录。父会话不要把简报全文放进 `subagent(prompt=...)`。Codex 若调用 `spawn_agent`，必须传 `fork_turns: "none"`（缺省 `all` 会带上父对话）。Zcode 把同一份包作为 Agent 工具的 prompt（新会话 / `executeTurn`），不要 `forkAssistant`，不要 `forkStableConversationAtMessage`。Cursor、DSH、Claude 用同一份短包当新会话的首条消息；本仓不另造 spawn API。
 
 ### Router 禁令（速记）
 

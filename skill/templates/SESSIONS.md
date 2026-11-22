@@ -17,7 +17,7 @@
 本轮动作：
 1. team.mjs status / doctor，确认没有未裁决冲突。
 2. 需要新任务：team.mjs task add ...，提交 .team/ 后 dispatch。
-3. 派执行者：读 .team/local/sessions/T-00x.md 全文，作为 subagent prompt；cwd 传任务工作树；并行任务一次发多个。
+3. 派执行者：新会话的首条消息只用短工作包 .team/dsh-open/<worker>.md。不要把 .team/local/sessions/T-00x.md 全文放进 subagent prompt。不要 fork，不要复制父会话转录。
 4. 收结果：team.mjs bulletin；通过 integrate + accept，不通过 reject + send_message 让同一个子会话返工。
 5. 记子会话 id：team.mjs link T-00x --session <id>。
 
@@ -29,7 +29,7 @@
 ```text
 你是执行会话，负责任务 <T-00x>，工作目录必须是 <worktree>。
 
-开场读：PROTOCOL.md、BULLETIN.md、TASKS/<T-00x>.md、local/sessions/<T-00x>.md。
+开场只读短工作包 .team/dsh-open/<worker>.md。不要读 UNIVERSAL.md 或 SKILL.md。不要复制父会话转录。
 然后：team.mjs claim <T-00x> --token <token>。
 只在写集内改；小步提交；不碰 .team/；不开子会话；不扩范围。
 完成：team.mjs submit <T-00x> --token <token>。

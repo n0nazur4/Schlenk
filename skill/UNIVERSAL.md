@@ -25,7 +25,7 @@
 - 缺口一行
 - 交付物路径
 
-长说明写进 `.team/` 文档（`CHARTER.md`、`ARCHITECTURE.md`、`DELIVER.md`）。`team status --json` 只给路径（`longform`）和 `writebacks[]`，不要把正文贴进聊天。
+长说明写进 `.team/` 文档（`CHARTER.md`、`ARCHITECTURE.md`、`DELIVER.md`）。`team status --json` 只给路径（`longform`）和 `writebacks[]`，不要把正文贴进聊天。回复里不要粘贴整份 `team status --json`。要看变化，看 `.team/sponsor-handoff.json` 的 `seq` 和 `.team/handoff/SPONSOR-*.md`。
 
 Router **只允许**：intake / scan / plan / 一次 confirm、可行性与请求决策、建 Ticket、派工（`modules dispatch` / `ticket dispatch`）、读 `status`、在下面三处用 `ask-sponsor`、批租约与合入。
 
@@ -60,10 +60,11 @@ team init
 team ticket dispatch --title "淘宝选型" --goal "…" --session "淘宝选型" --host chatgpt
 ```
 
-- **Cursor / DSH**：尽量 `sessions open` / spawn 命名窗口。
-- **Codex / ChatGPT / Zcode**：至少物化 `.team/dsh-open/<worker>.md`（PROMPT）+ 写 takeover 到 `~/.handoff` 与 `.team/handoff/`；若宿主不能真开窗，必须明确告诉赞助人：**请新开 Worker 会话粘贴 PROMPT**。
+- **Cursor / DSH / Claude**：新会话的首条消息是同一份短工作包 `.team/dsh-open/<worker>.md`。Cursor / DSH 可以 `sessions open` 拉起已有窗口。不另造本仓没有的 spawn API。
+- **Codex / ChatGPT / Zcode**：至少物化 `.team/dsh-open/<worker>.md`（PROMPT）+ 写 takeover 到 `~/.handoff` 与 `.team/handoff/`；若宿主不能真开窗，必须明确告诉赞助人：**请新开 Worker 会话粘贴 PROMPT**。Codex 若调用 `spawn_agent`，必须传 `fork_turns: "none"`（缺省 `all` 会带上父对话）。Zcode 把该文件作为 Agent 工具的 prompt（新会话 / `executeTurn`），不要 `forkAssistant`，不要 `forkStableConversationAtMessage`。
+- Worker 包保持短：不要读 `UNIVERSAL.md` 或 `SKILL.md`，不要 fork，不要复制父会话转录。父会话不要把简报全文放进 `subagent(prompt=...)`。
 - 派工那一次 takeover 是开会话，不是进度心跳。之后禁止用进度轮询刷桌宠。
-- Router 会话在派工后 **停止实现**；实现只发生在命名 Worker 会话。
+- Router 会话在派工后 **停止实现**；实现只发生在命名 Worker 会话。回复里不要粘贴整份 `status --json`。
 
 ### 任务板
 

@@ -10,6 +10,9 @@ import { acquire, release, loadLeases } from './lease.mjs';
 import { enqueue, runHead } from './gate.mjs';
 import { writeSessionsManifest } from './sessions-from-board.mjs';
 import { openSessions } from '../adapters/dsh/open-sessions.mjs';
+import { DO_NOT_FORK_TRANSCRIPT, DO_NOT_READ_SKILL } from './exclusive-pack.mjs';
+
+const WORKER_EXCLUSIVE = `${DO_NOT_READ_SKILL}\n${DO_NOT_FORK_TRANSCRIPT}`;
 
 const DEFAULT_GATE = 'node -e "process.exit(0)"';
 
@@ -194,8 +197,8 @@ export function runLoop(repo, teamDir, opts = {}) {
         paths,
         promptHint:
           inProg.role === 'L3_executor'
-            ? `你是执行会话「${inProg.title}」：只在写集内改代码。`
-            : `你是能力线「${inProg.title}」：拆执行或在写集内推进。`,
+            ? `你是执行会话「${inProg.title}」：只在写集内改代码。\n${WORKER_EXCLUSIVE}`
+            : `你是能力线「${inProg.title}」：拆执行或在写集内推进。\n${WORKER_EXCLUSIVE}`,
         at: new Date().toISOString(),
       };
       const files = writeWorkPacket(teamDir, base);
@@ -249,8 +252,8 @@ export function runLoop(repo, teamDir, opts = {}) {
           leaseId: lease.id,
           promptHint:
             node.role === 'L3_executor'
-              ? `你是执行会话「${node.title}」：只在写集内改代码，有事先问上级。`
-              : `你是能力线「${node.title}」负责人：推进写集内工作。`,
+              ? `你是执行会话「${node.title}」：只在写集内改代码，有事先问上级。\n${WORKER_EXCLUSIVE}`
+              : `你是能力线「${node.title}」负责人：推进写集内工作。\n${WORKER_EXCLUSIVE}`,
           at: new Date().toISOString(),
         };
         const files = writeWorkPacket(teamDir, packet);

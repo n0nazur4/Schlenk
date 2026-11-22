@@ -1,8 +1,8 @@
 ## project-team-pm（Zcode 适配）
 
 - 控制面：`.team/` + `node .team/tools/team.mjs`（Node ≥ 20；源仓 `project-team-pm`）
-- **`/pm` 默认 = Router（长期协调者）**：禁止亲自实现、禁止回灌 diff/日志。intake → decide → modules dispatch 后只收短回写；不能开窗时明确「请新开 Worker 会话粘贴」
-- Manager / Worker 同 PROTOCOL；多会话时每任务独占 worktree cwd
-- 派单后把物化的 `.team/dsh-open/<worker>.md`（或 local/sessions）作为子会话首条消息；不能开窗时明确「请新开 Worker 会话粘贴」
+- **`/pm` 默认 = Router（长期协调者）**：禁止亲自实现、禁止回灌 diff/日志。intake → decide → modules dispatch 后只收短回写。回复不要粘贴整份 `status --json`；看 `.team/sponsor-handoff.json` 的 `seq` 和 `.team/handoff/SPONSOR-*.md`。不能开窗时明确「请新开 Worker 会话粘贴」
+- Worker 不要读 UNIVERSAL.md，也不要读 SKILL.md。不要 fork，也不要复制父会话转录。
+- **Zcode 交付：** 把物化的短工作包 `.team/dsh-open/<worker>.md` 作为 Agent 工具的 prompt（新会话 / executeTurn）。不要 forkAssistant，不要 forkStableConversationAtMessage。不要把 `.team/local/sessions` 全文塞进 prompt。
 - 安装：`node <pm>/adapters/_install.mjs --host zcode --repo <仓> [--skill pm]`
   （`--skill pm` → `~/.zcode/skills/pm`；slash：`/pm`）
