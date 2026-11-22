@@ -27,7 +27,7 @@ Codex 从 `%USERPROFILE%\.codex\skills\pm` 和 `%USERPROFILE%\.agents\skills\pm`
 
 ## 本仓派工
 
-新目标仓用 `team init` 初始化。需要建立项目章程时，Router 用 `team plan "目标"` 生成计划，获赞助人确认后运行 `team confirm`。优先一键派工：`team ticket dispatch --title "任务" --goal "验收条件" --session "实现任务名" --host codex`（create+assign+物化 PROMPT+handoff）。Codex 不能真开子窗时，按输出的 `humanNext` **请新开 Worker 会话粘贴** PROMPT。这份 PROMPT 是短工作包：不要读 UNIVERSAL.md 或 SKILL.md，不要 fork，不要复制父会话转录。若调用 `spawn_agent`，必须 `fork_turns: "none"`。Router/`$pm` 会话禁止亲自实现，回复里不要粘贴整份 `status --json`；看 `.team/sponsor-handoff.json` 的 `seq` 和 `.team/handoff/SPONSOR-*.md`。亦可分步：`ticket create` → `assign` → 再交接。
+新目标仓用 `team init` 初始化。需要建立项目章程时，Router 用 `team plan "目标"` 生成计划，获赞助人确认后运行 `team confirm`。优先一键派工：`team ticket dispatch --title "任务" --goal "验收条件" --session "实现任务名" --host codex`（create+assign+物化 PROMPT+handoff）。Codex 不能真开子窗时，按输出的 `humanNext` **请新开 Worker 会话粘贴** PROMPT。这份 PROMPT 是短工作包：不要读 UNIVERSAL.md 或 SKILL.md，不要 fork，不要复制父会话转录。若调用 `spawn_agent`，必须 `fork_turns: "none"`。Router/`$pm` 会话禁止亲自实现，回复里不要粘贴整份 `status --json`；看 `.team/sponsor-handoff.json` 的 `seq` 和 `.team/handoff/SPONSOR-*.md`。亦可分步：`ticket create` → `assign` → 再交接。任期不按日历：`tickets.json` 里保留的 report 达到 24，或正要粘贴 status 时，运行 `team router handoff --host codex`（不调用摘要模型）。Codex 删不掉历史，把 `.team/dsh-open/router-next.md` 用 `fork_turns: "none"` 交给新 Router，旧 Router 停止。
 
 Worker 在修改前执行 `team lease-acquire --owner w1:T-001 --paths src/example.mjs`，在写集内工作，完成后用 `team ticket report --id T-001 --kind ready --summary "改动和验证结果"` 回报并释放租约 `team lease-release --owner w1:T-001`。需要拍板时，用 `--kind blocked --attention "待决事项"` 报告，由 Router 运行 `team ticket ask-sponsor`。
 

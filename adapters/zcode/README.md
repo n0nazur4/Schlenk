@@ -16,7 +16,7 @@ node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host zcode --
 ## Manager / 执行者
 
 1. Manager：工作区 = 产品仓根；读 `.team/MANAGER.md`；`node .team/tools/team.mjs status` / `doctor`。
-2. 派单：`team ticket dispatch` 写出 `.team/dsh-open/<worker>.md`。把该文件作为 Agent 工具的 prompt（新会话 / `executeTurn`）。不要 `forkAssistant`，不要 `forkStableConversationAtMessage`。Worker 不要读 UNIVERSAL.md 或 SKILL.md，不要复制父会话转录。
+2. 派单：`team ticket dispatch` 写出 `.team/dsh-open/<worker>.md`。把该文件作为 Agent 工具的 prompt（新会话 / `executeTurn`）。不要 `forkAssistant`，不要 `forkStableConversationAtMessage`。Worker 不要读 UNIVERSAL.md 或 SKILL.md，不要复制父会话转录。任期：`team router handoff --host zcode` 把 `.team/dsh-open/router-next.md` 作为 Agent 工具的 prompt（新会话 / `executeTurn`）。不要 `forkAssistant`。旧 Router 停止。不调用摘要模型。
 3. 可选：`node .../services/manager-daemon.mjs start --cwd <产品仓>`。
 
 ## 控制面真相

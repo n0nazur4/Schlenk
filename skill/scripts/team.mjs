@@ -39,6 +39,7 @@ import {
   REPORT_KINDS,
 } from '../../src/router.mjs';
 import { dispatchTicket } from '../../src/ticket-dispatch.mjs';
+import { handoffRouter } from '../../src/router-term.mjs';
 import { gitLand, gitStatus } from '../../src/git-maint.mjs';
 import { digestTicket } from '../../src/writeback.mjs';
 import { syncSponsorHandoff } from '../../src/orchestrator.mjs';
@@ -116,6 +117,7 @@ function usage() {
   add --id <id> --title <t> --role L2_workstream|L3_executor --parent <id> [--write a,b]
   engage new|out|deliver|in|list|start|returned
   ticket create|list|assign|report|ask-sponsor|dispatch
+  router handoff [--host codex|zcode|cursor|dsh|claude|chatgpt]
   parallel plan|arrange [--base dir] [--no-worktree] [--nodes a,b]
   intake --goal "..." [--accept "..."] [--non-goal "..."] [--verdict do|narrow|dont]
   scan
@@ -820,6 +822,19 @@ function cmdGit(repo, args) {
   process.exitCode = 1;
 }
 
+function cmdRouter(repo, args) {
+  const td = requireTeam(repo);
+  if (!td) return;
+  const sub = args[0];
+  if (sub === 'handoff') {
+    const proof = handoffRouter(repo, td, { host: argVal(args, '--host') || '' });
+    console.log(JSON.stringify(proof, null, 2));
+    return;
+  }
+  console.error('usage: team router handoff [--host codex|zcode|cursor|dsh|claude|chatgpt]');
+  process.exitCode = 1;
+}
+
 function cmdDeliver(repo, args) {
   const td = teamDir(repo);
   if (!fs.existsSync(td)) {
@@ -906,6 +921,7 @@ function main() {
     if (cmd === 'modules') return cmdModules(repo, args.slice(1));
     if (cmd === 'decide') return cmdDecide(repo, args.slice(1));
     if (cmd === 'deliver') return cmdDeliver(repo, args.slice(1));
+    if (cmd === 'router') return cmdRouter(repo, args.slice(1));
     if (cmd === 'git') return cmdGit(repo, args.slice(1));
     usage();
     process.exitCode = 1;

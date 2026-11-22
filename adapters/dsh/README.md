@@ -35,7 +35,7 @@ node adapters/dsh/open-sessions.mjs --repo <产品仓> --host both
 
 | 路径 | 用途 |
 |---|---|
-| `.team/dsh-open/<id>.md` | 会话开场短工作包。不要读 UNIVERSAL.md 或 SKILL.md，不要 fork，不要复制父会话转录。不另造 spawn API |
+| `.team/dsh-open/<id>.md` | 会话开场短工作包。不要读 UNIVERSAL.md 或 SKILL.md，不要 fork，不要复制父会话转录。不另造 spawn API。Router 任期的继任包是 `.team/dsh-open/router-next.md`；能丢掉历史时留下 `.team/router-remainder.md` |
 | `.team/cursor-sessions/<id>.code-workspace` | Cursor `window.title` |
 | `.team/opened-sessions.json` | 打开登记 |
 | `~/.dsh/sessions/<wsKey>/project-team/<id>/title.txt` | 标题钉扎（对齐 sessions 目录） |

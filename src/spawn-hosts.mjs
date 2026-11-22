@@ -101,7 +101,7 @@ function writeUtf8(file, text) {
  * Materialize named session packs under repo + ~/.dsh/sessions/<ws>/project-team/
  * Honest name: 工作包 / 物化 — not "created a native DSH child session".
  */
-export function materializeSessionPacks(repo, sessions, { promptExtra = '', host = '' } = {}) {
+export function materializeSessionPacks(repo, sessions, { promptExtra = '', host = '', registry: recordRegistry = true } = {}) {
   const teamOpen = path.join(repo, '.team', 'dsh-open');
   const wsRoot = dshSessionsRoot(repo);
   const slotRoot = path.join(wsRoot, 'project-team');
@@ -184,8 +184,10 @@ export function materializeSessionPacks(repo, sessions, { promptExtra = '', host
     kind: 'work-pack',
     sessions: opened,
   };
-  writeUtf8(path.join(slotRoot, 'open-registry.json'), JSON.stringify(registry, null, 2) + '\n');
-  writeUtf8(path.join(repo, '.team', 'opened-sessions.json'), JSON.stringify(registry, null, 2) + '\n');
+  if (recordRegistry) {
+    writeUtf8(path.join(slotRoot, 'open-registry.json'), JSON.stringify(registry, null, 2) + '\n');
+    writeUtf8(path.join(repo, '.team', 'opened-sessions.json'), JSON.stringify(registry, null, 2) + '\n');
+  }
   return registry;
 }
 
