@@ -89,6 +89,16 @@ team ticket dispatch --title "淘宝选型" --goal "…" --session "淘宝选型
 
 仅当赞助人打断队列变化、模块进入 `for-review` / `done`、或 engage returned 时写 HANDOFF。kind 只可能是 `sponsor-gate` | `deliverable-ready` | `returned`。进度心跳不写。
 
+### Router 任期
+
+任期按上下文体积，不按日历。本仓没有宿主 token 计数器，不要去读隐藏用量。常量 `ROUTER_TERM_MAX_REPORTS` = 24，是 `.team/tickets.json` 里还留着的 report 条数（每张 Ticket 最多留 8 条）。达到 24，或正要把 `team status --json` 贴进回复时，运行 `team router handoff`。不调用摘要模型。
+
+命令同时写 `.team/router-remainder.md`（同会话自清洁）和 `.team/dsh-open/router-next.md`（下一任）。两份都只有章程、未完成 Ticket 的一行卡、`.team/sponsor-handoff.json` 的 `seq` 和赞助人文件路径。没有父会话转录，没有 status JSON，没有 Worker 聊天，没有 UNIVERSAL.md。
+
+- **能在本会话丢掉历史**（Cursor、DSH、Claude）：留下 remainder，继续当 Router。不要再引用 status JSON、比这些卡更早的 report、以及 Worker 聊天。
+- **不能删历史**（Codex 的 `spawn_agent` 默认 `fork_turns` 为 `all`；Zcode 的 `forkAssistant` 会复制父记录）：不要用这两条。把继任包交给新 Router。Codex 必须传 `fork_turns: "none"`。Zcode 把该文件作为 Agent 工具的 prompt（新会话 / `executeTurn`），不要 `forkAssistant`，不要 `forkStableConversationAtMessage`。旧 Router 停止，不再派工。
+- Cursor、DSH、Claude 若改开新会话：继任包是首条消息，旧 Router 停止。不另造 spawn API。
+
 ## Git 由管理员收口
 
 Worker 只在租约覆盖的路径里改文件，并用 `team ticket report` 交短回写。Worker 不 `push`、不合 `main`、不写提交说明。提交信息由管理员在合入时收口。
