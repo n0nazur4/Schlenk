@@ -14,6 +14,7 @@ import { createTicket, assignTicket, reportTicket } from './router.mjs';
 import { writeSessionsManifest } from './sessions-from-board.mjs';
 import { materializeSessionPacks, openHosts } from './spawn-hosts.mjs';
 import { DO_NOT_FORK_TRANSCRIPT, DO_NOT_READ_SKILL } from './exclusive-pack.mjs';
+import { PM_WORKER_REL, PM_WORKER_TYPE, workerAgentExists } from './zcode-models.mjs';
 import { takeoverLine } from '../adapters/aipet/handoff.mjs';
 
 const PASTE_HOSTS = new Set(['codex', 'chatgpt', 'zcode', 'generic', 'claude']);
@@ -250,9 +251,14 @@ export function dispatchTicket(repo, td, opts = {}) {
     launch?.launches?.skipped ||
     !canNativeOpen;
 
-  const humanNext = needsPaste
+  let humanNext = needsPaste
     ? `请新开名为「${sessionLabel}」的 Worker 会话，粘贴 PROMPT：${promptFile}（takeover: ${handoff.takeover}）。Router/$pm 本会话禁止继续实现，只盯 team status / ticket ask-sponsor。`
     : `已尝试拉起宿主窗口「${sessionLabel}」。Router/$pm 本会话禁止继续实现，只盯 team status / ticket ask-sponsor。`;
+
+  const usePmWorker = host === 'zcode' && workerAgentExists(repo);
+  if (usePmWorker) {
+    humanNext += ` Agent 的 subagent_type 用 ${PM_WORKER_TYPE}，prompt 仍是该短包，不要 forkAssistant。`;
+  }
 
   const proof = {
     ok: true,
@@ -267,7 +273,17 @@ export function dispatchTicket(repo, td, opts = {}) {
       promptFile,
       dshSlot: pack?.dshSlot || null,
       cursorWorkspace: pack?.cursorWorkspace || null,
+      ...(usePmWorker ? { subagentType: PM_WORKER_TYPE, agentFile: PM_WORKER_REL } : {}),
     },
+    ...(usePmWorker
+      ? {
+          zcode: {
+            subagentType: PM_WORKER_TYPE,
+            prompt: 'short-pack',
+            forkAssistant: false,
+          },
+        }
+      : {}),
     host,
     dryRun,
     spawn: doSpawn && canNativeOpen,

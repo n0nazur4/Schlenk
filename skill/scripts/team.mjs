@@ -80,6 +80,18 @@ function argVal(args, flag) {
   return i >= 0 ? args[i + 1] : '';
 }
 
+function optVal(args, flag) {
+  const i = args.indexOf(flag);
+  if (i < 0) return undefined;
+  const value = args[i + 1];
+  if (value == null || String(value).startsWith('--')) {
+    const err = new Error(`${flag} 需要一个值`);
+    err.code = 'BAD_DECISION';
+    throw err;
+  }
+  return value;
+}
+
 function argAll(args, flag) {
   const out = [];
   for (let i = 0; i < args.length; i += 1) {
@@ -124,6 +136,10 @@ function usage() {
   modules plan --title "..." --deliverable "..." [--deps a,b]
   modules list|dispatch|cancel
   decide feasibility|request|accept|show|set
+                           # set 也可写 Zcode 模型（原样保存，不拆 providerId/modelId）：
+                           #   --zcode-router <model> [--zcode-router-thought <level>]
+                           #   --zcode-worker <model> [--zcode-worker-thought <level>]
+                           #   --clear-zcode-router | --clear-zcode-worker
   deliver pack
   git status
   git land --module <id> [--into main] [--gate cmd] [--message 一行] [--bounce]
@@ -785,10 +801,17 @@ function cmdDecide(repo, args) {
       mustAsk: argVal(rest, '--must-ask') || '',
       threshold: argVal(rest, '--threshold') || '',
       profile: argVal(rest, '--profile') || '',
+      zcodeRouterModel: optVal(rest, '--zcode-router'),
+      zcodeRouterThought: optVal(rest, '--zcode-router-thought'),
+      zcodeWorkerModel: optVal(rest, '--zcode-worker'),
+      zcodeWorkerThought: optVal(rest, '--zcode-worker-thought'),
+      clearZcodeRouter: rest.includes('--clear-zcode-router'),
+      clearZcodeWorker: rest.includes('--clear-zcode-worker'),
     }), null, 2));
     return;
   }
   console.error('usage: team decide feasibility|request|accept|show|set');
+  console.error('  set [--pass-line n] [--threshold name] [--zcode-router <model>] [--zcode-router-thought <level>] [--zcode-worker <model>] [--zcode-worker-thought <level>] [--clear-zcode-router] [--clear-zcode-worker]');
   process.exitCode = 1;
 }
 

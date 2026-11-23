@@ -29,7 +29,7 @@ Agent 先读本卡即可开工；完整跨宿主契约见 [UNIVERSAL.md](UNIVERS
 
 ## 决策档
 
-改 `.team/decision.json`，或 `team decide set`。这是策略档，不是模型服务。
+改 `.team/decision.json`，或 `team decide set`。过线仍是策略档，不调用模型做裁决。Zcode 的 Router / Worker 模型记在同一份文件，命令和字段见 [references/dispatch.md](references/dispatch.md)。
 
 ```json
 {
@@ -63,9 +63,9 @@ node <pm>/bin/team.mjs ticket dispatch \
   --host chatgpt
 ```
 
-宿主不能开窗时，告诉赞助人：`请新开 Worker 会话粘贴` + `humanNext` / PROMPT 路径。然后只盯 status。回复里不要粘贴整份 JSON。
+宿主不能开窗时，告诉赞助人：`请新开 Worker 会话粘贴` + `humanNext` / PROMPT 路径。然后只盯 status。回复里不要粘贴整份 JSON。短包怎么交见 [references/dispatch.md](references/dispatch.md)。
 
-物化出来的 Worker 包保持短。包里写明：不要读 `UNIVERSAL.md` 或 `SKILL.md`，不要 fork，不要复制父会话转录。父会话不要把简报全文放进 `subagent(prompt=...)`。Codex 若调用 `spawn_agent`，必须传 `fork_turns: "none"`（缺省 `all` 会带上父对话）。Zcode 把同一份包作为 Agent 工具的 prompt（新会话 / `executeTurn`），不要 `forkAssistant`，不要 `forkStableConversationAtMessage`。Cursor、DSH、Claude 用同一份短包当新会话的首条消息；本仓不另造 spawn API。
+Zcode：仅当目标仓已有 `.zcode/agents/pm-worker.md` 时，Agent 的 `subagent_type` 用 `pm-worker`，prompt 仍是这份短包，禁止 `forkAssistant`。没有该文件就不传 `subagent_type`，继承父模型。
 
 ## Router 任期
 
@@ -78,7 +78,7 @@ team router handoff --host cursor
 这条命令不调用摘要模型。它同时写两份，正文只有章程、未完成 Ticket 的一行卡、`.team/sponsor-handoff.json` 的 `seq` 和赞助人文件路径。没有父会话转录，没有 status JSON，没有 Worker 聊天，没有 UNIVERSAL.md。
 
 - **能在本会话丢掉历史**（Cursor、DSH、Claude）：留下 `.team/router-remainder.md`，继续当 Router。不要再引用 status JSON、比这些卡更早的 report、以及 Worker 聊天。
-- **不能删历史**（Codex 的 `spawn_agent` 默认会带上父对话；Zcode 的 `forkAssistant` 会复制父记录）：不要用这两条。把 `.team/dsh-open/router-next.md` 交给新 Router。Codex 必须传 `fork_turns: "none"`。Zcode 把该文件作为 Agent 工具的 prompt（新会话 / `executeTurn`），不要 `forkAssistant`，不要 `forkStableConversationAtMessage`。旧 Router 停止，不再派工。
+- **不能删历史**（Codex 的 `spawn_agent` 默认会带上父对话；Zcode 的 `forkAssistant` 会复制父记录）：不要用这两条。把 `.team/dsh-open/router-next.md` 交给新 Router。Codex 必须传 `fork_turns: "none"`。Zcode 把该文件作为 Agent 工具的 prompt（新会话 / `executeTurn`），不要 `forkAssistant`，不要 `forkStableConversationAtMessage`。旧 Router 停止，不再派工。Zcode 若记了 Router 模型，只出现在继任包给下一任的一行；活着的会话不能热切换。
 - Cursor、DSH、Claude 若改开新会话：继任包是首条消息，旧 Router 停止。不另造 spawn API。
 
 ### Router 禁令（速记）
@@ -109,6 +109,7 @@ team router handoff --host cursor
 | Git 一行 | `team git status`（同时在 `status --json` 的 `git`） |
 | 合入 | `team git land --module m`（仅 `decide accept` = `reached`，先跑已有 gate） |
 | 策略档 | `team decide set --pass-line 4 --threshold all-criteria` |
+| Zcode 模型 | `team decide set --zcode-router <model> --zcode-worker <model>` |
 | status | `team status` / `team status --json` |
 | ask-sponsor | `team ticket ask-sponsor [--json]` |
 | lease | `team lease-acquire --owner <id> --paths a,b` · `team lease-release --owner <id>` |

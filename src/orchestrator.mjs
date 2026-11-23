@@ -10,6 +10,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { bindModuleBranch } from './git-maint.mjs';
 import { dispatchTicket } from './ticket-dispatch.mjs';
+import { PM_WORKER_REL, updateZcodeModels } from './zcode-models.mjs';
 import {
   assignTicket,
   dismissSponsorAsk,
@@ -648,6 +649,7 @@ export function setPolicy(td, opts = {}) {
     policy.acceptanceThreshold = opts.threshold;
   }
   if (opts.profile) policy.profile = assertOneLine(opts.profile, 'profile', 40);
+  const zcode = updateZcodeModels(path.dirname(td), policy.zcode, opts);
   const file = {
     version: 1,
     profile: policy.profile,
@@ -656,6 +658,7 @@ export function setPolicy(td, opts = {}) {
     acceptanceThreshold: policy.acceptanceThreshold,
     severity: policy.severity,
   };
+  if (zcode) file.zcode = zcode;
   fs.writeFileSync(path.join(td, 'decision.json'), JSON.stringify(file, null, 2) + '\n', 'utf8');
   return routerEnvelope({
     action: 'decide.set',
@@ -663,6 +666,9 @@ export function setPolicy(td, opts = {}) {
     passLine: file.passLine,
     mustAsk: file.mustAsk,
     acceptanceThreshold: file.acceptanceThreshold,
+    zcode: file.zcode || null,
+    hotSwitch: false,
+    workerAgent: file.zcode?.worker ? PM_WORKER_REL : null,
   });
 }
 

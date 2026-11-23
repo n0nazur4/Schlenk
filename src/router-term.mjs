@@ -21,6 +21,7 @@ import path from 'node:path';
 import { loadTickets } from './router.mjs';
 import { buildWritebacks } from './pm-files.mjs';
 import { materializeSessionPacks } from './spawn-hosts.mjs';
+import { loadZcode, successorRouterLine } from './zcode-models.mjs';
 import {
   CODEX_DELIVERY_NOTE,
   DO_NOT_FORK_TRANSCRIPT,
@@ -153,7 +154,7 @@ function deliveryFor(host) {
   return '新开 Router 会话，继任包是首条消息。旧 Router 停止，不再派工。';
 }
 
-function successorHint(shared, host) {
+function successorHint(shared, host, routerLine) {
   const lines = [
     '你是下一任 Router。旧 Router 停止，不再派工。',
     '本文件是新会话的首条消息。',
@@ -165,6 +166,7 @@ function successorHint(shared, host) {
     '',
     deliveryFor(host),
   ];
+  if (routerLine) lines.push(routerLine);
   return lines.join('\n');
 }
 
@@ -177,6 +179,8 @@ function successorHint(shared, host) {
 export function handoffRouter(repo, td, { host = '' } = {}) {
   const name = String(host || '').toLowerCase();
   const canDrop = hostCanDropHistory(name);
+  const routerSlot = name === 'zcode' ? loadZcode(td)?.router || null : null;
+  const routerLine = successorRouterLine(routerSlot);
   const keptReports = countKeptReports(td);
   const cards = openTicketCards(td);
   const sponsor = sponsorPointer(td);
@@ -196,7 +200,7 @@ export function handoffRouter(repo, td, { host = '' } = {}) {
       id: SUCCESSOR_ID,
       label: '下一任 Router',
       role: 'L1_successor',
-      promptHint: successorHint(shared, name),
+      promptHint: successorHint(shared, name, routerLine),
     }],
     { host: name, registry: false },
   );
@@ -232,6 +236,15 @@ export function handoffRouter(repo, td, { host = '' } = {}) {
       dshSlot: pack.dshSlot,
       cursorWorkspace: pack.cursorWorkspace,
       delivery: deliveryFor(name),
+      ...(routerSlot
+        ? {
+            routerModel: {
+              model: routerSlot.model,
+              ...(routerSlot.thoughtLevel ? { thoughtLevel: routerSlot.thoughtLevel } : {}),
+              hotSwitch: false,
+            },
+          }
+        : {}),
     },
     openCards: cards.map((card) => formatCard(card)),
     sponsorSeq: sponsor.seq,
