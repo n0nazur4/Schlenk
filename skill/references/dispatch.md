@@ -54,3 +54,19 @@ team ticket report --id T-001 --kind ready --conclusion "一行" --gap "" --deli
 - Zcode 走 `forkAssistant` 或 `forkStableConversationAtMessage`。
 - Worker 去读 `UNIVERSAL.md` / `SKILL.md`，或复制父会话转录。
 - Router 把 `status --json` 全文贴进回复。
+
+## 7. Zcode 模型（管理员）
+
+一条命令写进 `.team/decision.json` 的 `zcode.router` / `zcode.worker`。字段只有 `model`，可选 `thoughtLevel`。模型字符串原样保存，不要拆成 `providerId` 和 `modelId`。`model` 不能是 `inherit`、`main`、`sonnet`、`opus`、`haiku`。
+
+```bash
+team decide set --zcode-router "<model>" --zcode-router-thought <level> --zcode-worker "<model>" --zcode-worker-thought <level>
+team decide set --clear-zcode-worker
+team decide set --clear-zcode-router
+```
+
+写下 Worker 的 `model` 时，目标仓生成 `.zcode/agents/pm-worker.md`。frontmatter 含 `model`；有 `thoughtLevel` 才写上。清掉 Worker 模型时删掉这个文件，派工回到不指定 `subagent_type`。
+
+Agent 工具只有 `description`、`prompt`、`subagent_type`（缺省 general-purpose）、`run_in_background`，单次调用传不了 model。有 `pm-worker.md` 时，`subagent_type` 用 `pm-worker`，prompt 仍是 `.team/dsh-open/<worker>.md`，禁止 `forkAssistant`。没有该文件就不传 `subagent_type`，Worker 继承父会话当前模型。
+
+Router 的 `model` 只记录。活着的父会话切不了模型。`team router handoff --host zcode` 把该模型写进给下一任的一行，不要热切换。PM 继续用 Agent 工具，不改成工作流。
