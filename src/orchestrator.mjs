@@ -303,6 +303,7 @@ export function dispatchModules(repo, td, opts = {}) {
   if (!live.length) bad('没有可派的模块');
   const ordered = topo(data.modules).filter((m) => !m.canceled);
   const dispatched = [];
+  const load = {};                       // --host auto：本批各宿主已分配数，并行打散
   for (const mod of ordered) {
     const bound = bindModuleBranch(repo, mod);
     if (mod.ticketId) {
@@ -323,7 +324,12 @@ export function dispatchModules(repo, td, opts = {}) {
       parent: 'pm',
       dryRun: !!opts.dryRun,
       spawn: opts.spawn !== false,
+      load,
+      quota: opts.quota,
+      launch: !!opts.launch,
+      codeRepo: opts.codeRepo,
     });
+    load[proof.host] = (load[proof.host] || 0) + 1;
     mod.ticketId = proof.ticket.id;
     mod.workerId = proof.worker.id;
     mod.sessionLabel = proof.worker.sessionLabel;
@@ -335,6 +341,8 @@ export function dispatchModules(repo, td, opts = {}) {
       workerId: proof.worker.id,
       promptFile: proof.worker.promptFile,
       humanNext: proof.humanNext,
+      host: proof.host,
+      routing: proof.routing ? proof.routing.reason : undefined,
     });
   }
   saveModules(td, data);

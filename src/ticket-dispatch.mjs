@@ -6,11 +6,14 @@
  * window — we always materialize PROMPT + write handoff, and return an explicit
  * "请新开 Worker 会话粘贴" next step when spawn is unavailable.
  */
+import { routeHost, loadHosts } from './host-router.mjs';
+import { launchWorker } from './host-launch.mjs';
+import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { addNode, loadBoard, saveBoard } from './board.mjs';
-import { createTicket, assignTicket, reportTicket } from './router.mjs';
+import { createTicket, assignTicket, reportTicket, loadTickets, saveTickets } from './router.mjs';
 import { writeSessionsManifest } from './sessions-from-board.mjs';
 import { materializeSessionPacks, openHosts } from './spawn-hosts.mjs';
 import { takeoverLine } from '../adapters/aipet/handoff.mjs';
@@ -124,19 +127,34 @@ export function dispatchTicket(repo, td, opts = {}) {
 
   const sessionLabel = (opts.session || title).trim();
   const workerId = sanitizeId(opts.worker || `w-${sessionLabel}`);
-  const host = String(opts.host || 'generic').toLowerCase();
+  let host = String(opts.host || 'generic').toLowerCase();
+  // 能力与成本感知：--host auto 按 能力 > 额度 > 单价 选宿主（见 host-router.mjs）
+  let routing = null;
+  if (host === 'auto') {
+    routing = routeHost({
+      td,
+      text: `${title} ${opts.goal || ''}`,
+      exclude: opts.exclude || [],
+      load: opts.load || {},
+      quota: opts.quota,
+    });
+    host = routing.host;
+  }
   const parentId = opts.parent || 'pm';
   const paths = Array.isArray(opts.paths) ? opts.paths.filter(Boolean) : [];
   const envDry = process.env.TEAM_OPEN_DRY === '1';
   const dryRun = Boolean(opts.dryRun) || envDry;
   const doSpawn = dryRun ? false : opts.spawn !== false;
 
-  const ticket = createTicket(td, {
-    title,
-    goal: opts.goal || '',
-    id: opts.ticketId,
-    mandate: 'router-dispatch',
-  });
+  // 改派（reroute）复用原工单，其余情况新建
+  const ticket = opts.reuseTicket
+    ? opts.reuseTicket
+    : createTicket(td, {
+      title,
+      goal: opts.goal || '',
+      id: opts.ticketId,
+      mandate: 'router-dispatch',
+    });
 
   const board = loadBoard(td);
   let node = board.nodes.find((n) => n.id === workerId);
@@ -172,6 +190,17 @@ export function dispatchTicket(repo, td, opts = {}) {
     sessionLabel,
   });
 
+  // 记下宿主，供额度失败时改派排除
+  {
+    const store = loadTickets(td);
+    const t = store.tickets.find((x) => x.id === ticket.id);
+    if (t && t.assignment) {
+      t.assignment.host = host;
+      t.hostHistory = [...(t.hostHistory || []), host];
+      saveTickets(td, store);
+    }
+  }
+
   const promptHint = workerPromptHint({
     ticketId: ticket.id,
     title: ticket.title,
@@ -196,6 +225,7 @@ export function dispatchTicket(repo, td, opts = {}) {
         `- Ticket: ${ticket.id}`,
         `- Worker: ${workerId}`,
         `- Host: ${host}`,
+        ...(routing ? [`- 派工理由: ${routing.reason}`] : []),
         `- 派工时间: ${nowIso()}`,
         '',
         '本文件是 Worker 工作包。Router/$pm 会话禁止亲自执行本 Ticket。',
@@ -209,12 +239,36 @@ export function dispatchTicket(repo, td, opts = {}) {
   reportTicket(td, {
     ticketId: ticket.id,
     kind: 'note',
-    summary: `Router dispatched Worker「${sessionLabel}」(${workerId}); prompt=${promptFile}`,
+    summary: `Router dispatched Worker「${sessionLabel}」(${workerId}) host=${host}; prompt=${promptFile}`.slice(0, 200),
   });
 
   let launch = null;
+  let headless = null;
   const canNativeOpen = host === 'cursor' || host === 'dsh' || host === 'both';
-  if (doSpawn && canNativeOpen) {
+  if (opts.launch) {
+    // 无界面拉起：独立工作树 + 宿主 headless CLI 后台执行，不需要人去开会话
+    const teamCli = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'team.mjs');
+    headless = launchWorker({
+      host,
+      hostCfg: loadHosts(td).hosts[host] || {},
+      ticketId: ticket.id,
+      workerId,
+      promptFile,
+      td,
+      codeRepo: opts.codeRepo || repo,
+      teamCli,
+      dryRun,
+    });
+    {
+      const store = loadTickets(td);
+      const t = store.tickets.find((x) => x.id === ticket.id);
+      if (t) {
+        t.launch = { codeRepo: opts.codeRepo || repo, ok: headless.ok, log: headless.log || '', cwd: headless.cwd || '' };
+        saveTickets(td, store);
+      }
+    }
+    launch = { skipped: !headless.ok, reason: headless.ok ? 'headless' : headless.reason, host };
+  } else if (doSpawn && canNativeOpen) {
     launch = openHosts(repo, registry, {
       host: host === 'both' ? 'both' : host,
       spawn: true,
@@ -240,13 +294,15 @@ export function dispatchTicket(repo, td, opts = {}) {
     promptFile,
   });
 
-  const needsPaste =
+  const needsPaste = headless?.ok ? false :
     PASTE_HOSTS.has(host) ||
     launch?.skipped ||
     launch?.launches?.skipped ||
     !canNativeOpen;
 
-  const humanNext = needsPaste
+  const humanNext = headless?.ok
+    ? `已在后台拉起 ${host} Worker（工作树 ${headless.cwd}，日志 ${headless.log}）。Router 只盯 team status。`
+    : needsPaste
     ? `请新开名为「${sessionLabel}」的 Worker 会话，粘贴 PROMPT：${promptFile}（takeover: ${handoff.takeover}）。Router/$pm 本会话禁止继续实现，只盯 team status / ticket ask-sponsor。`
     : `已尝试拉起宿主窗口「${sessionLabel}」。Router/$pm 本会话禁止继续实现，只盯 team status / ticket ask-sponsor。`;
 
@@ -265,6 +321,8 @@ export function dispatchTicket(repo, td, opts = {}) {
       cursorWorkspace: pack?.cursorWorkspace || null,
     },
     host,
+    routing,
+    headless,
     dryRun,
     spawn: doSpawn && canNativeOpen,
     launch,
@@ -283,4 +341,33 @@ export function dispatchTicket(repo, td, opts = {}) {
     'utf8',
   );
   return proof;
+}
+
+/**
+ * 改派：把工单交给下一个可用宿主（排除历史上用过的宿主），复用原 Ticket。
+ * Worker 回写额度失败（403 / 额度不足）时由 ticket report 自动调用。
+ */
+export function rerouteTicket(repo, td, { ticketId, exclude = [], dryRun = false, spawn = true, quota, launch } = {}) {
+  const store = loadTickets(td);
+  const t = store.tickets.find((x) => x.id === ticketId);
+  if (!t) {
+    const err = new Error(`ticket not found: ${ticketId}`);
+    err.code = 'BAD_TICKET';
+    throw err;
+  }
+  const tried = [...new Set([...(t.hostHistory || []), ...exclude])];
+  return dispatchTicket(repo, td, {
+    title: t.title,
+    goal: t.goal,
+    host: 'auto',
+    exclude: tried,
+    reuseTicket: t,
+    worker: `${t.assignment?.workerId || 'w-' + t.id}-r${tried.length}`,
+    session: `${t.title}（改派）`,
+    dryRun,
+    spawn,
+    quota,
+    launch: launch ?? Boolean(t.launch),
+    codeRepo: t.launch?.codeRepo,
+  });
 }

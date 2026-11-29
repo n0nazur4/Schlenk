@@ -38,7 +38,8 @@ import {
   askSponsor,
   REPORT_KINDS,
 } from '../../src/router.mjs';
-import { dispatchTicket } from '../../src/ticket-dispatch.mjs';
+import { dispatchTicket, rerouteTicket } from '../../src/ticket-dispatch.mjs';
+import { routeHost, isQuotaError, loadHosts } from '../../src/host-router.mjs';
 import { gitLand, gitStatus } from '../../src/git-maint.mjs';
 import { digestTicket } from '../../src/writeback.mjs';
 import { syncSponsorHandoff } from '../../src/orchestrator.mjs';
@@ -128,6 +129,27 @@ function usage() {
 `);
 }
 
+/** team hosts [--task "文字"]：各宿主额度与（可选）针对某任务的排名 */
+function cmdHosts(repo, args) {
+  const td = teamDir(repo);
+  const text = argVal(args, '--task') || '';
+  const r = routeHost({ td, text });
+  if (args.includes('--json')) {
+    console.log(JSON.stringify(r, null, 2));
+    return;
+  }
+  const cfg = loadHosts(td);
+  console.log(`额度来源: ${r.quotaFile}`);
+  console.log(`宿主档案: ${path.join(td, 'hosts.json')}（可编辑擅长标签与单价）`);
+  for (const x of r.ranking) {
+    const flag = x.eligible ? (x.host === r.host ? '★' : ' ') : '✕';
+    console.log(`${flag} ${x.host.padEnd(7)} 分${String(x.score).padStart(6)}  ${x.quota.note}  预估¥${x.costCny}  ${cfg.hosts[x.host].model?.id || ''}`
+      + (x.matched.length ? `  擅长[${x.matched.join('、')}]` : ''));
+  }
+  if (text) console.log(`
+${r.reason}`);
+}
+
 function cmdTicket(repo, args) {
   const td = teamDir(repo);
   if (!fs.existsSync(td)) {
@@ -185,9 +207,23 @@ function cmdTicket(repo, args) {
       ticketId: argVal(args, '--id') || undefined,
       dryRun: args.includes('--dry-run'),
       spawn: !args.includes('--no-spawn'),
+      launch: args.includes('--launch'),
+      codeRepo: argVal(args, '--code-repo') || undefined,
     });
     console.log(JSON.stringify(proof, null, 2));
     if (!proof.ok) process.exitCode = 2;
+    return;
+  }
+  if (sub === 'reroute') {
+    const exclude = (argVal(args, '--exclude') || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const proof = rerouteTicket(repo, td, {
+      ticketId: argVal(args, '--id'),
+      exclude,
+      dryRun: args.includes('--dry-run'),
+      spawn: !args.includes('--no-spawn'),
+    });
+    console.log(JSON.stringify({ ok: true, ticket: proof.ticket.id, host: proof.host,
+      reason: proof.routing?.reason, humanNext: proof.humanNext }, null, 2));
     return;
   }
   if (sub === 'report') {
@@ -208,6 +244,22 @@ function cmdTicket(repo, args) {
       writeback: digestTicket(result.ticket),
       sponsorInterrupt: false,
     }, null, 2));
+    // 额度失败（403 / 额度不足 / rate limit）：自动改派到下一个可用宿主
+    const kind = argVal(args, '--kind') || '';
+    const text = `${argVal(args, '--gap') || ''} ${argVal(args, '--conclusion') || ''} ${argVal(args, '--summary') || ''}`;
+    if (kind !== 'ready' && isQuotaError(text) && !args.includes('--no-reroute')) {
+      try {
+        const proof = rerouteTicket(repo, td, {
+          ticketId: argVal(args, '--id'),
+          dryRun: args.includes('--dry-run'),
+          spawn: !args.includes('--no-spawn'),
+        });
+        console.log(JSON.stringify({ rerouted: true, host: proof.host, reason: proof.routing?.reason,
+          humanNext: proof.humanNext }, null, 2));
+      } catch (e) {
+        console.log(JSON.stringify({ rerouted: false, error: e.message }, null, 2));
+      }
+    }
     return;
   }
   if (sub === 'ask-sponsor') {
@@ -722,6 +774,8 @@ function cmdModules(repo, args) {
       host: argVal(args, '--host') || 'generic',
       dryRun: args.includes('--dry-run'),
       spawn: !args.includes('--no-spawn'),
+      launch: args.includes('--launch'),
+      codeRepo: argVal(args, '--code-repo') || undefined,
     }), null, 2));
     return;
   }
@@ -899,6 +953,7 @@ function main() {
       return;
     }
     if (cmd === 'engage') return cmdEngage(repo, args.slice(1));
+    if (cmd === 'hosts') return cmdHosts(repo, args.slice(1));
     if (cmd === 'ticket') return cmdTicket(repo, args.slice(1));
     if (cmd === 'parallel') return cmdParallel(repo, args.slice(1));
     if (cmd === 'intake') return cmdIntake(repo, args.slice(1));

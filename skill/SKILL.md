@@ -131,3 +131,21 @@ node adapters/_install.mjs --skill pm
 ```
 
 详见仓根 `README.md` · `adapters/README.md`。
+
+## 能力与成本感知派工（--host auto）
+
+`team ticket dispatch … --host auto` / `team modules dispatch --host auto`：按 **能力匹配 > 额度余量 > 单价** 选宿主，并把一行理由写进工作包与 dispatch-proof。
+
+- 宿主档案 `.team/hosts.json`（首次自动生成，可编辑）：每个宿主的擅长标签 `tags`、并发 `parallel`、模型单价 `model`、额度来源 `provider`/`providers`（ai-pet 渠道 id）与手工额度 `manualQuota`（如 Zcode 免费体验套餐的 token 数）。
+- 额度来源：AI 桌宠（ai-pet）落盘的渠道快照 `%APPDATA%/AI 桌宠/state.json`，只读，不联网、不碰密钥；`TEAM_QUOTA_FILE` 可覆盖。窗口用量 ≥95% 或余额低于阈值的来源视为耗尽；任一来源有余量即可派，免费额度成本记 0。
+- 批量派单时宿主并发打满即顺延给下一个合适宿主，实现多体并行。
+- Worker 回写含 403 / 额度不足 / rate limit 时，`ticket report` 自动改派到未用过的宿主（复用原 Ticket，`--no-reroute` 可关）；手动用 `team ticket reroute --id T-001`。
+- `team hosts [--task "任务描述"]` 查看各宿主当前额度、预估成本与排名。
+
+### 无界面自动开工（--launch）
+
+`team ticket dispatch … --host auto --launch [--code-repo <代码仓>]` / `team modules dispatch --host auto --launch`：
+每张工单建独立 git 工作树 `<代码仓>.wt/<worker>`（分支 `team/<worker>`），用宿主 headless CLI 后台执行，日志在 `.team/runs/`。
+默认命令：Codex `codex exec`、Cursor `cursor-agent -p`、Zcode `zcode -p --mode edit`、DSH `dsh --profile headless`、Claude `claude -p`；可在 `.team/hosts.json` 的 `hosts.<id>.headless` 覆盖。
+额度失败自动改派时沿用 `--launch`。管理员负责：在工作树复跑验收、提交（Worker 沙箱常写不了主仓 .git）、合并到集成分支。
+已知环境坑：DSH 沙箱在部分目录 ACL 初始化失败；Cursor CLI 需能连 agentn.global.api5.cursor.sh；Zcode `edit` 模式不能执行命令（测试由管理员补跑）。
