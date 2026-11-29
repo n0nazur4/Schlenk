@@ -13,8 +13,9 @@ import { addNode, loadBoard, saveBoard } from './board.mjs';
 import { createTicket, assignTicket, reportTicket } from './router.mjs';
 import { writeSessionsManifest } from './sessions-from-board.mjs';
 import { materializeSessionPacks, openHosts } from './spawn-hosts.mjs';
-import { DO_NOT_FORK_TRANSCRIPT, DO_NOT_READ_SKILL } from './exclusive-pack.mjs';
-import { PM_WORKER_REL, PM_WORKER_TYPE, workerAgentExists } from './zcode-models.mjs';
+import { loadCodex } from './codex-models.mjs';
+import { CODEX_FORK_TURNS, DO_NOT_FORK_TRANSCRIPT, DO_NOT_READ_SKILL } from './exclusive-pack.mjs';
+import { PM_WORKER_REL, PM_WORKER_TYPE, loadZcode, workerAgentExists } from './zcode-models.mjs';
 import { takeoverLine } from '../adapters/aipet/handoff.mjs';
 
 const PASTE_HOSTS = new Set(['codex', 'chatgpt', 'zcode', 'generic', 'claude']);
@@ -28,6 +29,36 @@ function sanitizeId(name) {
     .replace(/[<>:"/\\|?*\x00-\x1f\s]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 48) || 'worker';
+}
+
+function needWorkerModel(hint, extra) {
+  const err = new Error(`还没选执行模型。先 team decide set ${hint}，再派工。${extra}`);
+  err.code = 'NEED_WORKER_MODEL';
+  throw err;
+}
+
+function requireExecutionModel(repo, td, host) {
+  if (host === 'codex') {
+    const slot = loadCodex(td)?.worker;
+    if (!slot?.model) {
+      needWorkerModel(
+        '--codex-worker <model>',
+        '不要省略 model，不要用父会话模型。',
+      );
+    }
+    return slot;
+  }
+  if (host === 'zcode') {
+    const slot = loadZcode(td)?.worker;
+    if (!slot?.model || !workerAgentExists(repo)) {
+      needWorkerModel(
+        '--zcode-worker <model>',
+        '不要退回 general-purpose，不要继承父会话模型。',
+      );
+    }
+    return slot;
+  }
+  return null;
 }
 
 function workerPromptHint({ ticketId, title, goal, sessionLabel }) {
@@ -129,6 +160,7 @@ export function dispatchTicket(repo, td, opts = {}) {
   const sessionLabel = (opts.session || title).trim();
   const workerId = sanitizeId(opts.worker || `w-${sessionLabel}`);
   const host = String(opts.host || 'generic').toLowerCase();
+  const execution = requireExecutionModel(repo, td, host);
   const parentId = opts.parent || 'pm';
   const paths = Array.isArray(opts.paths) ? opts.paths.filter(Boolean) : [];
   const envDry = process.env.TEAM_OPEN_DRY === '1';
@@ -255,9 +287,20 @@ export function dispatchTicket(repo, td, opts = {}) {
     ? `请新开名为「${sessionLabel}」的 Worker 会话，粘贴 PROMPT：${promptFile}（takeover: ${handoff.takeover}）。Router/$pm 本会话禁止继续实现，只盯 team status / ticket ask-sponsor。`
     : `已尝试拉起宿主窗口「${sessionLabel}」。Router/$pm 本会话禁止继续实现，只盯 team status / ticket ask-sponsor。`;
 
-  const usePmWorker = host === 'zcode' && workerAgentExists(repo);
+  const usePmWorker = host === 'zcode';
   if (usePmWorker) {
     humanNext += ` Agent 的 subagent_type 用 ${PM_WORKER_TYPE}，prompt 仍是该短包，不要 forkAssistant。`;
+  }
+  let codexSpawn = null;
+  if (host === 'codex') {
+    const effort = execution.reasoning_effort ? `、reasoning_effort ${execution.reasoning_effort}` : '';
+    humanNext += ` spawn 必须带 fork_turns "${CODEX_FORK_TURNS}"、model ${execution.model}${effort}、message 该短包。禁止省略 model，禁止用父会话模型。`;
+    codexSpawn = {
+      fork_turns: CODEX_FORK_TURNS,
+      model: execution.model,
+      message: 'short-pack',
+    };
+    if (execution.reasoning_effort) codexSpawn.reasoning_effort = execution.reasoning_effort;
   }
 
   const proof = {
@@ -284,6 +327,7 @@ export function dispatchTicket(repo, td, opts = {}) {
           },
         }
       : {}),
+    ...(codexSpawn ? { codex: codexSpawn } : {}),
     host,
     dryRun,
     spawn: doSpawn && canNativeOpen,

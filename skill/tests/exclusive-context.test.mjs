@@ -46,6 +46,10 @@ function dispatch(host) {
   const home = path.join(dir, 'home');
   fs.mkdirSync(home, { recursive: true });
   const env = { ...process.env, HOME: home, USERPROFILE: home, TEAM_OPEN_DRY: '1' };
+  if (host === 'codex' || host === 'zcode') {
+    const flag = host === 'codex' ? '--codex-worker' : '--zcode-worker';
+    assert.equal(run(dir, ['decide', 'set', flag, 'vendor/exec-model'], env).status, 0);
+  }
   const r = run(
     dir,
     [

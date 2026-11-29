@@ -41,32 +41,36 @@ export function assertModelString(model) {
   return model;
 }
 
-function assertThought(thought) {
-  if (typeof thought !== 'string' || thought.length === 0) bad('thoughtLevel 不能为空');
-  if (/[\r\n]/.test(thought)) bad('thoughtLevel 必须是一行');
+export function assertThought(thought, key = 'thoughtLevel') {
+  if (typeof thought !== 'string' || thought.length === 0) bad(`${key} 不能为空`);
+  if (/[\r\n]/.test(thought)) bad(`${key} 必须是一行`);
   return thought;
 }
 
-/** Keep `model` whole. Drop a providerId/modelId split. */
-export function slotFromRaw(raw) {
+/** Keep `model` whole. Optional thought stays under `thoughtKey`. Drop a providerId/modelId split. */
+export function slotFromRaw(raw, thoughtKey = 'thoughtLevel') {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   if (typeof raw.model !== 'string' || raw.model.length === 0) return null;
   const slot = { model: raw.model };
-  if (typeof raw.thoughtLevel === 'string' && raw.thoughtLevel.length > 0) {
-    slot.thoughtLevel = raw.thoughtLevel;
+  if (typeof raw[thoughtKey] === 'string' && raw[thoughtKey].length > 0) {
+    slot[thoughtKey] = raw[thoughtKey];
   }
   return slot;
 }
 
-export function readZcode(rawZcode) {
-  if (!rawZcode || typeof rawZcode !== 'object' || Array.isArray(rawZcode)) return null;
-  const router = slotFromRaw(rawZcode.router);
-  const worker = slotFromRaw(rawZcode.worker);
+export function readModelPair(rawHost, thoughtKey = 'thoughtLevel') {
+  if (!rawHost || typeof rawHost !== 'object' || Array.isArray(rawHost)) return null;
+  const router = slotFromRaw(rawHost.router, thoughtKey);
+  const worker = slotFromRaw(rawHost.worker, thoughtKey);
   if (!router && !worker) return null;
   const out = {};
   if (router) out.router = router;
   if (worker) out.worker = worker;
   return out;
+}
+
+export function readZcode(rawZcode) {
+  return readModelPair(rawZcode, 'thoughtLevel');
 }
 
 export function loadZcode(td) {
@@ -108,22 +112,36 @@ export function removeWorkerAgent(repo) {
   if (fs.existsSync(file)) fs.unlinkSync(file);
 }
 
-function resolveSlot(current, { clear, model, thought, label }) {
+export function resolveSlot(current, { clear, model, thought, thoughtKey = 'thoughtLevel', label }) {
   if (clear) return null;
   const hasModel = model != null;
   const hasThought = thought != null;
   if (!hasModel && !hasThought) return current || null;
   if (hasModel) {
     const slot = { model: assertModelString(model) };
-    if (hasThought) slot.thoughtLevel = assertThought(thought);
+    if (hasThought) slot[thoughtKey] = assertThought(thought, thoughtKey);
     return slot;
   }
-  if (!current) bad(`先写 ${label} 的 model，再写 thoughtLevel`);
-  return { model: current.model, thoughtLevel: assertThought(thought) };
+  if (!current) bad(`先写 ${label} 的 model，再写 ${thoughtKey}`);
+  return { model: current.model, [thoughtKey]: assertThought(thought, thoughtKey) };
 }
 
-function rejectClearAndSet(clear, model, thought, label) {
+export function rejectClearAndSet(clear, model, thought, label) {
   if (clear && (model != null || thought != null)) bad(`不能同时写和清 ${label} 模型`);
+}
+
+/** Exact string match. Router and worker of one host must differ. */
+export function rejectSameModel(router, worker, hostLabel) {
+  if (router?.model && worker?.model && router.model === worker.model) {
+    bad(`${hostLabel} 的 Router 模型和 Worker 模型不能是同一个字符串`);
+  }
+}
+
+function pairTouched(opts, keys) {
+  return keys.some((key) => {
+    if (key.startsWith('clear')) return !!opts[key];
+    return opts[key] != null;
+  });
 }
 
 /**
@@ -140,14 +158,26 @@ export function updateZcodeModels(repo, rawZcode, opts = {}) {
     clear: !!opts.clearZcodeRouter,
     model: opts.zcodeRouterModel,
     thought: opts.zcodeRouterThought,
+    thoughtKey: 'thoughtLevel',
     label: 'Router',
   });
   const worker = resolveSlot(current.worker, {
     clear: !!opts.clearZcodeWorker,
     model: opts.zcodeWorkerModel,
     thought: opts.zcodeWorkerThought,
+    thoughtKey: 'thoughtLevel',
     label: 'Worker',
   });
+
+  const touched = pairTouched(opts, [
+    'clearZcodeRouter',
+    'zcodeRouterModel',
+    'zcodeRouterThought',
+    'clearZcodeWorker',
+    'zcodeWorkerModel',
+    'zcodeWorkerThought',
+  ]);
+  if (touched) rejectSameModel(router, worker, 'Zcode');
 
   const workerTouched = !!opts.clearZcodeWorker
     || opts.zcodeWorkerModel != null
@@ -164,8 +194,8 @@ export function updateZcodeModels(repo, rawZcode, opts = {}) {
 }
 
 /** One line for the next Router. The live session cannot switch. */
-export function successorRouterLine(slot) {
+export function successorRouterLine(slot, thoughtKey = 'thoughtLevel') {
   if (!slot || !slot.model) return '';
-  const thought = slot.thoughtLevel ? `（thoughtLevel: ${slot.thoughtLevel}）` : '';
+  const thought = slot[thoughtKey] ? `（${thoughtKey}: ${slot[thoughtKey]}）` : '';
   return `下一任 Router 模型：${slot.model}${thought}。活着的父会话切不了模型，不要热切换。`;
 }

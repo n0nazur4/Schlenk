@@ -119,6 +119,7 @@ test('ticket dispatch --host codex also requires paste next-step', () => {
   const home = path.join(dir, 'home');
   fs.mkdirSync(home, { recursive: true });
   const env = { ...process.env, HOME: home, USERPROFILE: home };
+  assert.equal(run(dir, ['decide', 'set', '--codex-worker', 'vendor/exec-model'], env).status, 0);
 
   const r = run(
     dir,
@@ -141,6 +142,9 @@ test('ticket dispatch --host codex also requires paste next-step', () => {
   assert.match(j.humanNext, /请新开.*Worker|粘贴 PROMPT/s);
   assert.match(j.handoff.takeover, /\$takeover/);
   assert.equal(j.launch?.reason, 'host_cannot_open_window');
+  assert.equal(j.codex.fork_turns, 'none');
+  assert.equal(j.codex.model, 'vendor/exec-model');
+  assert.equal(j.codex.message, 'short-pack');
 });
 
 test('Router acceptance: dispatch output never narrates self-implementation', () => {
@@ -148,6 +152,7 @@ test('Router acceptance: dispatch output never narrates self-implementation', ()
   const home = path.join(dir, 'home');
   fs.mkdirSync(home, { recursive: true });
   const env = { ...process.env, HOME: home, USERPROFILE: home, TEAM_OPEN_DRY: '1' };
+  assert.equal(run(dir, ['decide', 'set', '--zcode-worker', 'vendor/exec-model'], env).status, 0);
   const r = run(
     dir,
     ['ticket', 'dispatch', '--title', '落地', '--session', '执行', '--host', 'zcode', '--dry-run'],

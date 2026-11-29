@@ -136,10 +136,15 @@ function usage() {
   modules plan --title "..." --deliverable "..." [--deps a,b]
   modules list|dispatch|cancel
   decide feasibility|request|accept|show|set
-                           # set 也可写 Zcode 模型（原样保存，不拆 providerId/modelId）：
+                           # set 也可写 Zcode / Codex 模型（原样保存，不拆 providerId/modelId）。
+                           # 同一宿主的 Router 与 Worker 不能是同一个字符串。
                            #   --zcode-router <model> [--zcode-router-thought <level>]
                            #   --zcode-worker <model> [--zcode-worker-thought <level>]
                            #   --clear-zcode-router | --clear-zcode-worker
+                           #   --codex-router <model> [--codex-router-thought <level>]
+                           #   --codex-worker <model> [--codex-worker-thought <level>]
+                           #   --clear-codex-router | --clear-codex-worker
+                           # Codex 的 thought 记成 reasoning_effort。
   deliver pack
   git status
   git land --module <id> [--into main] [--gate cmd] [--message 一行] [--bounce]
@@ -807,11 +812,17 @@ function cmdDecide(repo, args) {
       zcodeWorkerThought: optVal(rest, '--zcode-worker-thought'),
       clearZcodeRouter: rest.includes('--clear-zcode-router'),
       clearZcodeWorker: rest.includes('--clear-zcode-worker'),
+      codexRouterModel: optVal(rest, '--codex-router'),
+      codexRouterThought: optVal(rest, '--codex-router-thought'),
+      codexWorkerModel: optVal(rest, '--codex-worker'),
+      codexWorkerThought: optVal(rest, '--codex-worker-thought'),
+      clearCodexRouter: rest.includes('--clear-codex-router'),
+      clearCodexWorker: rest.includes('--clear-codex-worker'),
     }), null, 2));
     return;
   }
   console.error('usage: team decide feasibility|request|accept|show|set');
-  console.error('  set [--pass-line n] [--threshold name] [--zcode-router <model>] [--zcode-router-thought <level>] [--zcode-worker <model>] [--zcode-worker-thought <level>] [--clear-zcode-router] [--clear-zcode-worker]');
+  console.error('  set [--pass-line n] [--threshold name] [--zcode-router <model>] [--zcode-router-thought <level>] [--zcode-worker <model>] [--zcode-worker-thought <level>] [--clear-zcode-router] [--clear-zcode-worker] [--codex-router <model>] [--codex-router-thought <level>] [--codex-worker <model>] [--codex-worker-thought <level>] [--clear-codex-router] [--clear-codex-worker]');
   process.exitCode = 1;
 }
 

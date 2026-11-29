@@ -267,6 +267,7 @@ test('HANDOFF is not rewritten on progress heartbeats', () => {
   json(dir, ['decide', 'feasibility', '--verdict', 'do', '--reason', '做'], env);
   json(dir, ['modules', 'plan', '--title', '甲', '--deliverable', 'src/a.mjs'], env);
   assert.equal(run(dir, ['confirm'], env).status, 0);
+  assert.equal(run(dir, ['decide', 'set', '--codex-worker', 'vendor/exec-model'], env).status, 0);
   const dispatched = json(dir, ['modules', 'dispatch', '--host', 'codex', '--no-spawn'], env);
   json(dir, ['status', '--json'], env);
   json(dir, ['status', '--json'], env);
