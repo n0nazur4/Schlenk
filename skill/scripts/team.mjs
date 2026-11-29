@@ -40,6 +40,7 @@ import {
 } from '../../src/router.mjs';
 import { dispatchTicket, rerouteTicket, relaunchTicket } from '../../src/ticket-dispatch.mjs';
 import { routeHost, isQuotaError, loadHosts } from '../../src/host-router.mjs';
+import { loadScores, formatScoreTable } from '../../src/host-scores.mjs';
 import { gitLand, gitStatus } from '../../src/git-maint.mjs';
 import { digestTicket } from '../../src/writeback.mjs';
 import { syncSponsorHandoff } from '../../src/orchestrator.mjs';
@@ -99,6 +100,7 @@ function usage() {
   console.log(`team <command>
   init [--force]
   status [--json]
+  hosts [--task "文字"] [--scores]     # 宿主额度/排名；--scores 历史成绩表
   plan "<goal>"                         # new-project stage L2s
   plan --mode takeover --template pintu ["goal"]
   takeover pintu [--goal "..."]         # alias of plan --mode takeover
@@ -129,9 +131,18 @@ function usage() {
 `);
 }
 
-/** team hosts [--task "文字"]：各宿主额度与（可选）针对某任务的排名 */
+/** team hosts [--task "文字"] [--scores]：额度/排名；--scores 显示宿主×类别成绩表 */
 function cmdHosts(repo, args) {
   const td = teamDir(repo);
+  if (args.includes('--scores')) {
+    const store = loadScores(td);
+    if (args.includes('--json')) {
+      console.log(JSON.stringify(store, null, 2));
+      return;
+    }
+    console.log(formatScoreTable(store));
+    return;
+  }
   const text = argVal(args, '--task') || '';
   const r = routeHost({ td, text });
   if (args.includes('--json')) {
@@ -829,6 +840,10 @@ function cmdDecide(repo, args) {
       missing: argAll(rest, '--missing'),
       conclusion: argVal(rest, '--conclusion') || '',
       deliverable: argVal(rest, '--deliverable') || '',
+      ticketId: argVal(rest, '--ticket') || '',
+      host: argVal(rest, '--host') || '',
+      score: argVal(rest, '--score'),
+      fixups: argVal(rest, '--fixups'),
     }), null, 2));
     return;
   }

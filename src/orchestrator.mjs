@@ -14,9 +14,12 @@ import {
   assignTicket,
   dismissSponsorAsk,
   enqueueSponsorAsk,
+  loadTickets,
   reopenTicket,
   reportTicket,
 } from './router.mjs';
+import { recordScore } from './host-scores.mjs';
+import { readTicketTokens } from './workers-view.mjs';
 import { assertOneLine, clipOneLine } from './writeback.mjs';
 import {
   appendDecision,
@@ -507,12 +510,99 @@ function criterionMet(repo, criterion, metFlags) {
   return false;
 }
 
+/** --score 1-5 手动覆盖验收评分；未给返回 null。 */
+function parseAcceptScore(raw) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 1 || n > 5) bad('--score 须为 1-5');
+  return n;
+}
+
+/** --fixups N 管理员补修次数；未给返回 0。 */
+function parseFixups(raw) {
+  if (raw === undefined || raw === null || raw === '') return 0;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0 || !Number.isInteger(n)) bad('--fixups 须为非负整数');
+  return n;
+}
+
+function ticketForAccept(td, mod, opts) {
+  const store = loadTickets(td);
+  const id = opts.ticketId || mod.ticketId;
+  if (id) return store.tickets.find((t) => t.id === id) || null;
+  // 模块没有 ticketId（如 ticket dispatch 直接建的工单）：按标题回退找最近一张在办的工单
+  const matches = store.tickets.filter((t) => (
+    t.title === mod.title && t.assignment && !['done', 'ended'].includes(t.status)
+  ));
+  return matches.at(-1) || null;
+}
+
+/**
+ * 记一次验收评分：宿主取工单当前宿主，类别按标题/目标关键词归类，
+ * 耗时取「派工 assignedAt → 最后一次回写」，token 取 Worker 日志（workers-view 同一套解析）。
+ */
+function scoreAccept(td, mod, ticket, opts, verdict) {
+  const host = String(opts.host || ticket?.assignment?.host || (ticket?.hostHistory || []).at(-1) || '').trim();
+  if (!host || host === 'generic') return { skipped: true, reason: '工单没有具体宿主记录' };
+  const task = `${ticket?.title || mod.title || ''} ${ticket?.goal || ''}`.trim();
+  const reports = ticket?.reports || [];
+  const writeback = [...reports].reverse().find((r) => ['ready', 'blocked', 'failed', 'done'].includes(r.kind))
+    || reports.at(-1);
+  const start = Date.parse(ticket?.assignment?.assignedAt || '');
+  const end = Date.parse(writeback?.at || '');
+  const durationMs = Number.isFinite(start) && Number.isFinite(end) && end >= start ? end - start : null;
+  let tokensUsed = null;
+  try {
+    tokensUsed = ticket ? readTicketTokens(td, ticket) : null;
+  } catch {
+    tokensUsed = null;
+  }
+  try {
+    return recordScore(td, {
+      host,
+      task,
+      verdict,
+      score: opts.score,
+      fixups: opts.fixups,
+      rerouted: (ticket?.hostHistory || []).length > 1,
+      durationMs,
+      tokensUsed,
+      ticketId: ticket?.id || null,
+      moduleId: mod.id,
+    });
+  } catch (e) {
+    return { skipped: true, reason: e.message };
+  }
+}
+
+function scoringSummary(s) {
+  if (!s || s.skipped) return { skipped: true, reason: s?.reason || '无评分' };
+  return {
+    host: s.entry.host,
+    category: s.category.id,
+    categoryLabel: s.category.label,
+    score: s.entry.score,
+    verdict: s.entry.verdict,
+    manual: s.entry.manual,
+    fixups: s.entry.fixups,
+    rerouted: s.entry.rerouted,
+    durationMs: s.entry.durationMs,
+    tokensUsed: s.entry.tokensUsed,
+    samples: s.history.n,
+    good: s.history.good,
+    smoothed: Math.round(s.smoothed * 100) / 100,
+  };
+}
+
 export function decideAccept(repo, td, opts = {}) {
   ensurePolicy(td);
   const policy = readPolicy(td);
+  parseAcceptScore(opts.score);
+  parseFixups(opts.fixups);
   const data = loadModules(td);
   const mod = data.modules.find((m) => m.id === opts.moduleId || m.title === opts.moduleId);
   if (!mod) bad(`没有模块 ${opts.moduleId || ''}`);
+  const ticket = ticketForAccept(td, mod, opts);
   const charter = loadCharter(td);
   const criteria = charter.acceptance || [];
   const met = (opts.met || []).map((m) => assertOneLine(m, 'met'));
@@ -549,6 +639,7 @@ export function decideAccept(repo, td, opts = {}) {
     gaps.items.push(gap);
     saveGaps(td, gaps);
     const conclusion = assertOneLine(opts.conclusion || clipOneLine(`未达预期：${gapLine}`), 'conclusion');
+    const scoring = scoreAccept(td, mod, ticket, opts, 'gap');
     const item = decisionShell(td, {
       type: 'accept',
       moduleId: mod.id,
@@ -558,6 +649,7 @@ export function decideAccept(repo, td, opts = {}) {
       gap: gapLine,
       deliverable,
       escalated: true,
+      scoring: scoringSummary(scoring),
     });
     gap.decisionId = item.id;
     saveGaps(td, gaps);
@@ -579,10 +671,12 @@ export function decideAccept(repo, td, opts = {}) {
       gap: gapLine,
       escalated: true,
       interrupt: 'accept-gap',
+      scoring: scoringSummary(scoring),
     });
   }
 
   const conclusion = assertOneLine(opts.conclusion || '验收达到预期', 'conclusion');
+  const scoring = scoreAccept(td, mod, ticket, opts, 'reached');
   const item = decisionShell(td, {
     type: 'accept',
     moduleId: mod.id,
@@ -592,6 +686,7 @@ export function decideAccept(repo, td, opts = {}) {
     gap: '',
     deliverable,
     escalated: false,
+    scoring: scoringSummary(scoring),
   });
   const gaps = loadGaps(td);
   let gapTouched = false;
@@ -621,6 +716,7 @@ export function decideAccept(repo, td, opts = {}) {
     deliverable,
     escalated: false,
     interrupt: null,
+    scoring: scoringSummary(scoring),
   });
 }
 
