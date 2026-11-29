@@ -140,7 +140,8 @@ node adapters/_install.mjs --skill pm
 - 额度来源：AI 桌宠（ai-pet）落盘的渠道快照 `%APPDATA%/AI 桌宠/state.json`，只读，不联网、不碰密钥；`TEAM_QUOTA_FILE` 可覆盖。窗口用量 ≥95% 或余额低于阈值的来源视为耗尽；任一来源有余量即可派，免费额度成本记 0。
 - 批量派单时宿主并发打满即顺延给下一个合适宿主，实现多体并行。
 - Worker 回写含 403 / 额度不足 / rate limit 时，`ticket report` 自动改派到未用过的宿主（复用原 Ticket，`--no-reroute` 可关）；手动用 `team ticket reroute --id T-001`。
-- `team hosts [--task "任务描述"]` 查看各宿主当前额度、预估成本与排名。
+- 每次 `team decide accept`（工单有具体宿主时）自动给干活的宿主记一次分：`reached` 记好、`gap` 记差，按工单标题/目标关键词归类（ui / 后端 / 渲染 / 导入 / 打包 / 文档 / 测试），同时记录是否改派、管理员补修 `--fixups N`、派工到回写耗时与日志 token 用量；`--score 1-5` 可手动覆盖。成绩存 `.team/host-scores.json`，`--host auto` 用贝叶斯平滑（样本少时权重低）后的历史分加权，理由里带「历史 ui 类 4/5 次达标」。
+- `team hosts [--task "任务描述"] [--scores]` 查看各宿主当前额度、预估成本与排名；`--scores` 显示宿主×类别成绩表。
 
 ### 无界面自动开工（--launch）
 

@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { loadScores, classifyTask, historyFor, historyBoost, DEFAULT_SCORES } from './host-scores.mjs';
 
 /** 默认宿主档案：tags 是擅长领域关键词，provider 对应 ai-pet 渠道 id。 */
 export const DEFAULT_HOSTS = {
@@ -221,6 +222,10 @@ export function estimateCostCny(host, text, cfg) {
 export function routeHost({ td, text, exclude = [], load = {}, quota, now = Date.now() }) {
   const cfg = loadHosts(td);
   const q = quota || loadQuotaSnapshots(cfg);
+  // 历史成绩：标题/目标归类后按「宿主 × 类别」平滑打分，样本少时影响小
+  const scores = loadScores(td);
+  const category = classifyTask(text);
+  const prior = scores.prior || DEFAULT_SCORES.prior;
   const ranking = [];
   for (const [id, host] of Object.entries(cfg.hosts)) {
     if (exclude.includes(id)) continue;
@@ -231,13 +236,16 @@ export function routeHost({ td, text, exclude = [], load = {}, quota, now = Date
     const used = load[id] || 0;
     const cap0 = Math.max(1, host.parallel || 1);
     const busy = used >= cap0 ? 100 : used / cap0;
+    const hist = historyFor(scores, id, category.id);
+    const histBonus = historyBoost(hist, prior);
     const score =
       cap.hits * 10 +
       quotaInfo.headroom * 6 +
       (quotaInfo.state === 'low' ? -4 : 0) +
       (quotaInfo.state === 'unknown' ? -1 : 0) -
       Math.min(cost, 20) * 0.3 -
-      busy * 8;
+      busy * 8 +
+      histBonus;
     ranking.push({
       host: id,
       label: host.label,
@@ -247,6 +255,14 @@ export function routeHost({ td, text, exclude = [], load = {}, quota, now = Date
       quota: quotaInfo,
       costCny: Math.round(cost * 100) / 100,
       model: host.model?.id || '',
+      history: {
+        category: category.id,
+        label: category.label,
+        n: hist.n,
+        good: hist.good,
+        smoothed: Math.round(hist.smoothed * 100) / 100,
+        boost: histBonus,
+      },
     });
   }
   ranking.sort((a, b) => (b.eligible - a.eligible) || (b.score - a.score));
@@ -257,8 +273,11 @@ export function routeHost({ td, text, exclude = [], load = {}, quota, now = Date
     throw err;
   }
   const skipped = ranking.filter((r) => !r.eligible).map((r) => `${r.host}：${r.quota.note}`);
+  const histLine = pick.history.n
+    ? `，历史 ${pick.history.label} 类 ${pick.history.good}/${pick.history.n} 次达标`
+    : '';
   const reason =
-    `选 ${pick.label}：擅长[${pick.matched.join('、') || '通用'}]，${pick.quota.note}，预估 ¥${pick.costCny}` +
+    `选 ${pick.label}：擅长[${pick.matched.join('、') || '通用'}]${histLine}，${pick.quota.note}，预估 ¥${pick.costCny}` +
     (skipped.length ? `；跳过 ${skipped.join('，')}` : '');
-  return { host: pick.host, reason, ranking, quotaFile: q.file };
+  return { host: pick.host, reason, ranking, quotaFile: q.file, category };
 }

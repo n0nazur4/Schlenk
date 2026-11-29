@@ -52,6 +52,23 @@ function tokensUsed(text) {
   return m ? Number(m[1].replace(/,/g, '')) : null;
 }
 
+/** 工单对应的 Worker 日志路径（launch 记录优先，否则 .team/runs/<worker>.<host>.log） */
+export function ticketLogPath(td, ticket) {
+  if (ticket?.launch?.log) return ticket.launch.log;
+  const workerId = ticket?.assignment?.workerId || '';
+  if (!workerId) return '';
+  const host = ticket.assignment?.host || (ticket.hostHistory || []).at(-1) || '';
+  return path.join(td, 'runs', `${workerId}.${host}.log`);
+}
+
+/** 从日志尾部解析 token 用量（供验收评分记录）。 */
+export function readTicketTokens(td, ticket) {
+  const log = ticketLogPath(td, ticket);
+  if (!log || !fs.existsSync(log)) return null;
+  const tl = tail(log);
+  return tl ? tokensUsed(tl.text) : null;
+}
+
 /** 日志对应的 Worker 进程是否还活着（按命令行里含 worker id 判断，Windows 用 CIM） */
 function aliveWorkers(ids) {
   if (!ids.length) return new Set();
@@ -90,14 +107,13 @@ const STAGE = { open: 'queued', assigned: 'in-progress', ready: 'for-review', do
 export function buildWorkers(td, now = Date.now()) {
   const store = loadTickets(td);
   const active = store.tickets.filter((t) => t.assignment);
-  const runs = path.join(td, 'runs');
   const ids = active.map((t) => t.assignment.workerId);
   const alive = aliveWorkers(ids);
   return active.map((t) => {
     const host = t.assignment.host || (t.hostHistory || []).at(-1) || '';
     const last = (t.reports || []).at(-1) || {};
     const note = (t.reports || []).map((r) => r.summary || '').reverse().find((s) => s.includes('选 ')) || '';
-    const log = t.launch?.log || path.join(runs, `${t.assignment.workerId}.${host}.log`);
+    const log = ticketLogPath(td, t);
     const tl = fs.existsSync(log) ? tail(log) : null;
     const logIdle = tl ? Math.round((now - tl.mtimeMs) / 1000) : null;
     const running = alive.has(t.assignment.workerId);
