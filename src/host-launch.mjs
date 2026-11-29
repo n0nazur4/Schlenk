@@ -120,9 +120,9 @@ export function launchWorker({ host, hostCfg = {}, ticketId, workerId, promptFil
     detached: true,
     windowsHide: true,
     shell: process.platform === 'win32',      // npm 全局命令在 Windows 上是 .cmd
-    stdio: [viaStdin ? 'pipe' : 'ignore', out, out],
+    // stdin 直接接提示词文件句柄：detached + shell 的管道在 Windows 上可能收不到数据
+    stdio: [viaStdin ? fs.openSync(pFile, 'r') : 'ignore', out, out],
   });
-  if (viaStdin) { child.stdin.end(prompt); }
   fs.closeSync(out);                         // 父进程不持有日志句柄，dispatch 能立刻返回
   child.unref();
   return { ...record, pid: child.pid };

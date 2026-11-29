@@ -1,4 +1,5 @@
 /** team status --json schemaVersion 1 for ai-pet */
+import { buildWorkers, buildHostsView } from './workers-view.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { loadBoard } from './board.mjs';
@@ -190,6 +191,8 @@ export function buildStatusJson(repoRoot, teamDir) {
     },
     /** Worker→Router 短回写。没有日志、没有 diff。 */
     writebacks: buildWritebacks(teamDir),
+    workers: buildWorkers(teamDir),
+    hosts: buildHostsView(teamDir),
     decision: decisionSnapshot(teamDir),
     /** 长说明在这些路径，不要把正文倒进聊天。 */
     longform,
