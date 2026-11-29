@@ -29,7 +29,7 @@ Agent 先读本卡即可开工；完整跨宿主契约见 [UNIVERSAL.md](UNIVERS
 
 ## 决策档
 
-改 `.team/decision.json`，或 `team decide set`。过线仍是策略档，不调用模型做裁决。Zcode 的 Router / Worker 模型记在同一份文件，命令和字段见 [references/dispatch.md](references/dispatch.md)。
+改 `.team/decision.json`，或 `team decide set`。过线仍是策略档，不调用模型做裁决。Zcode 和 Codex 的 Router / Worker 模型记在同一份文件，命令和字段见 [references/dispatch.md](references/dispatch.md)。
 
 ```json
 {
@@ -65,7 +65,11 @@ node <pm>/bin/team.mjs ticket dispatch \
 
 宿主不能开窗时，告诉赞助人：`请新开 Worker 会话粘贴` + `humanNext` / PROMPT 路径。然后只盯 status。回复里不要粘贴整份 JSON。短包怎么交见 [references/dispatch.md](references/dispatch.md)。
 
-Zcode：仅当目标仓已有 `.zcode/agents/pm-worker.md` 时，Agent 的 `subagent_type` 用 `pm-worker`，prompt 仍是这份短包，禁止 `forkAssistant`。没有该文件就不传 `subagent_type`，继承父模型。
+露娜和当前管理员会话模型只做管理员。执行模型由管理员 `team decide set` 选定，且必须和该宿主的 router 模型不同。没选执行模型就不要派工。
+
+Zcode：已有 `.zcode/agents/pm-worker.md` 时，`subagent_type` 用 `pm-worker`，prompt 仍是这份短包，禁止 `forkAssistant`。没有 worker 模型就停，先 `team decide set --zcode-worker <model>`，不要退回 general-purpose。
+
+Codex：`spawn_agent({ fork_turns: "none", model: <worker 模型>, message: <短包> })`。禁止省略 `model`，禁止用父会话模型。没选就停。
 
 ## Router 任期
 
@@ -110,6 +114,7 @@ team router handoff --host cursor
 | 合入 | `team git land --module m`（仅 `decide accept` = `reached`，先跑已有 gate） |
 | 策略档 | `team decide set --pass-line 4 --threshold all-criteria` |
 | Zcode 模型 | `team decide set --zcode-router <model> --zcode-worker <model>` |
+| Codex 模型 | `team decide set --codex-router <model> --codex-worker <model>` |
 | status | `team status` / `team status --json` |
 | ask-sponsor | `team ticket ask-sponsor [--json]` |
 | lease | `team lease-acquire --owner <id> --paths a,b` · `team lease-release --owner <id>` |

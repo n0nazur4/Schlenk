@@ -150,7 +150,7 @@ test('worker model without thoughtLevel omits that field; aliases and splits are
   assert.equal(fs.existsSync(agentFile(dir)), true);
 });
 
-test('clearing the worker model deletes pm-worker.md and dispatch omits subagent_type', () => {
+test('clearing the worker model deletes pm-worker.md and zcode dispatch stops', () => {
   const { dir, env } = fixture();
   json(dir, [
     'decide', 'set',
@@ -200,22 +200,53 @@ test('clearing the worker model deletes pm-worker.md and dispatch omits subagent
   assert.equal(cleared.zcode.worker, undefined);
   assert.equal(fs.existsSync(agentFile(dir)), false);
 
-  const again = json(dir, [
+  const ticketsBefore = JSON.parse(fs.readFileSync(path.join(dir, '.team', 'tickets.json'), 'utf8')).tickets.length;
+  const again = run(dir, [
     'ticket', 'dispatch',
     '--title', '继承',
     '--session', '继承',
     '--host', 'zcode',
     '--dry-run',
   ], env);
-  assert.equal(Object.hasOwn(again.worker, 'subagentType'), false);
-  assert.equal(again.zcode, undefined);
-  assert.doesNotMatch(again.humanNext, /pm-worker|subagent_type/);
-  const inherited = fs.readFileSync(again.worker.promptFile, 'utf8');
-  assert.match(inherited, /不要 forkAssistant，不要 forkStableConversationAtMessage。/);
+  assert.notEqual(again.status, 0);
+  assert.match(again.stderr, /还没选执行模型/);
+  assert.match(again.stderr, /--zcode-worker/);
+  assert.match(again.stderr, /general-purpose/);
+  assert.equal(
+    JSON.parse(fs.readFileSync(path.join(dir, '.team', 'tickets.json'), 'utf8')).tickets.length,
+    ticketsBefore,
+  );
+  const cursorAfter = json(dir, [
+    'ticket', 'dispatch',
+    '--title', '光标仍可派',
+    '--session', '光标仍可派',
+    '--host', 'cursor',
+    '--dry-run',
+  ], env);
+  assert.equal(cursorAfter.zcode, undefined);
+  assert.equal(cursorAfter.worker.subagentType, undefined);
 
   const noRouter = json(dir, ['decide', 'set', '--clear-zcode-router'], env);
   assert.equal(noRouter.zcode, null);
   assert.equal(policy(dir).zcode, undefined);
+});
+
+test('router and worker models cannot be the same string', () => {
+  const { dir, env } = fixture();
+  json(dir, ['decide', 'set', '--zcode-router', ROUTER_MODEL], env);
+  const same = run(dir, ['decide', 'set', '--zcode-worker', ROUTER_MODEL], env);
+  assert.notEqual(same.status, 0);
+  assert.match(same.stderr, /不能是同一个字符串/);
+  assert.equal(policy(dir).zcode.worker, undefined);
+  assert.equal(fs.existsSync(agentFile(dir)), false);
+  const both = run(dir, [
+    'decide', 'set',
+    '--zcode-router', WORKER_MODEL,
+    '--zcode-worker', WORKER_MODEL,
+  ], env);
+  assert.notEqual(both.status, 0);
+  assert.equal(policy(dir).zcode.router.model, ROUTER_MODEL);
+  assert.equal(fs.existsSync(agentFile(dir)), false);
 });
 
 test('router model is one successor line and does not change the live remainder', () => {
@@ -269,7 +300,8 @@ test('skill dispatch stays short; command and fields live in dispatch.md, not UN
   const dispatch = fs.readFileSync(path.join(root, 'skill', 'references', 'dispatch.md'), 'utf8');
   const universal = fs.readFileSync(path.join(root, 'skill', 'UNIVERSAL.md'), 'utf8');
   assert.match(skill, /subagent_type` 用 `pm-worker`/);
-  assert.match(skill, /没有该文件就不传 `subagent_type`/);
+  assert.match(skill, /不要退回 general-purpose/);
+  assert.match(skill, /露娜/);
   assert.match(skill, /禁止 `forkAssistant`/);
   assert.match(skill, /team decide set --zcode-router <model> --zcode-worker <model>/);
   assert.match(skill, /不能热切换/);
@@ -283,5 +315,5 @@ test('skill dispatch stays short; command and fields live in dispatch.md, not UN
   assert.match(dispatch, /subagent_type` 用 `pm-worker`/);
   assert.match(dispatch, /不要热切换/);
   assert.match(dispatch, /不改成工作流/);
-  assert.doesNotMatch(universal, /pm-worker|--zcode-worker|thoughtLevel/);
+  assert.doesNotMatch(universal, /pm-worker|--zcode-worker|thoughtLevel|露娜|reasoning_effort|--codex-worker/);
 });

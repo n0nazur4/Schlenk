@@ -16,7 +16,7 @@ export const DO_NOT_FORK_TRANSCRIPT = '不要 fork，也不要复制父会话转
 export const CODEX_FORK_TURNS = 'none';
 
 export const CODEX_DELIVERY_NOTE =
-  `Codex 交付：spawn_agent 必须传 fork_turns: "${CODEX_FORK_TURNS}"。缺省 all 会带上父对话，不要用 all。message 就是本工作包正文。`;
+  `Codex 交付：spawn_agent 必须传 fork_turns: "${CODEX_FORK_TURNS}"，并且必须传管理员选定的 worker model。禁止省略 model，禁止用父会话模型。缺省 all 会带上父对话，不要用 all。message 就是本工作包正文。`;
 
 export const ZCODE_DELIVERY_NOTE =
   'Zcode 交付：把本工作包作为 Agent 工具的 prompt（新会话 / executeTurn）。不要 forkAssistant，不要 forkStableConversationAtMessage。';

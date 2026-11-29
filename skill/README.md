@@ -19,7 +19,7 @@ npm run install:pm
 ## 主路径与外包纪律（必读）
 
 1. **对外主推 Ticket**：`ticket dispatch`（create+assign+物化 Worker）或 `create → assign → report → ask-sponsor`；board `claim/submit` 保留但不双主。`$pm`/`/pm` 会话是 Router，禁令见 UNIVERSAL。
-2. **开窗诚实命名**：`sessions open` / dispatch = **工作包/物化**。Worker 包保持短：不要读 UNIVERSAL.md / SKILL.md，不要 fork，不要复制父转录。Codex 的 `spawn_agent` 必须 `fork_turns: "none"`。Zcode 用 Agent 工具的 prompt（`executeTurn`），不要 fork。Cursor / DSH / Claude 用同一份短包。Codex/ChatGPT/Zcode 不能真开窗时必须提示「请新开 Worker 会话粘贴」。
+2. **开窗诚实命名**：`sessions open` / dispatch = **工作包/物化**。Worker 包保持短：不要读 UNIVERSAL.md / SKILL.md，不要 fork，不要复制父转录。Codex 的 `spawn_agent` 必须带 `fork_turns: "none"` 和管理员选定的 worker `model`。Zcode 用 Agent 工具的 prompt（`executeTurn`）和 `pm-worker`，不要 fork，不要退回 general-purpose。没选执行模型就不要派工。Cursor / DSH / Claude 用同一份短包。Codex/ChatGPT/Zcode 不能真开窗时必须提示「请新开 Worker 会话粘贴」。
 3. **外包协调**：
    - 派工：`engage out --live`（HANDOFF 带 host / engageId / BRIEF / takeover）
    - 交回：`handoff in --live --repo .` 或 `engage returned` → 再 `deliver` / `in`

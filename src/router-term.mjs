@@ -21,6 +21,7 @@ import path from 'node:path';
 import { loadTickets } from './router.mjs';
 import { buildWritebacks } from './pm-files.mjs';
 import { materializeSessionPacks } from './spawn-hosts.mjs';
+import { loadCodex } from './codex-models.mjs';
 import { loadZcode, successorRouterLine } from './zcode-models.mjs';
 import {
   CODEX_DELIVERY_NOTE,
@@ -170,6 +171,12 @@ function successorHint(shared, host, routerLine) {
   return lines.join('\n');
 }
 
+function routerSelection(name, td) {
+  if (name === 'zcode') return { slot: loadZcode(td)?.router || null, thoughtKey: 'thoughtLevel' };
+  if (name === 'codex') return { slot: loadCodex(td)?.router || null, thoughtKey: 'reasoning_effort' };
+  return { slot: null, thoughtKey: 'thoughtLevel' };
+}
+
 /**
  * Write the in-session remainder and the successor pack.
  * @param {string} repo
@@ -179,8 +186,9 @@ function successorHint(shared, host, routerLine) {
 export function handoffRouter(repo, td, { host = '' } = {}) {
   const name = String(host || '').toLowerCase();
   const canDrop = hostCanDropHistory(name);
-  const routerSlot = name === 'zcode' ? loadZcode(td)?.router || null : null;
-  const routerLine = successorRouterLine(routerSlot);
+  const selected = routerSelection(name, td);
+  const routerSlot = selected.slot;
+  const routerLine = successorRouterLine(routerSlot, selected.thoughtKey);
   const keptReports = countKeptReports(td);
   const cards = openTicketCards(td);
   const sponsor = sponsorPointer(td);
@@ -240,7 +248,9 @@ export function handoffRouter(repo, td, { host = '' } = {}) {
         ? {
             routerModel: {
               model: routerSlot.model,
-              ...(routerSlot.thoughtLevel ? { thoughtLevel: routerSlot.thoughtLevel } : {}),
+              ...(routerSlot[selected.thoughtKey]
+                ? { [selected.thoughtKey]: routerSlot[selected.thoughtKey] }
+                : {}),
               hotSwitch: false,
             },
           }
