@@ -251,6 +251,7 @@ export function dispatchTicket(repo, td, opts = {}) {
     headless = launchWorker({
       host,
       hostCfg: loadHosts(td).hosts[host] || {},
+      links: loadHosts(td).worktreeLinks || [],
       ticketId: ticket.id,
       workerId,
       promptFile,

@@ -30,7 +30,30 @@ function git(repo, args) {
 }
 
 /** 为工单建工作树（已存在则复用）：<repo>.wt/<workerId>，分支 team/<workerId> */
-export function ensureWorktree(codeRepo, workerId, base = 'HEAD') {
+/**
+ * 把主仓里 git 不跟踪的大资源（如下载的模型目录）以目录链接共享给工作树。
+ * links：相对仓库根的目录列表；对其每个子项，工作树缺失时建链接（Windows junction / 其它 symlink）。
+ */
+export function linkUntracked(root, dir, links = []) {
+  const made = [];
+  for (const rel of links) {
+    const src = path.join(root, rel);
+    if (!fs.existsSync(src)) continue;
+    const dst = path.join(dir, rel);
+    fs.mkdirSync(dst, { recursive: true });
+    for (const name of fs.readdirSync(src)) {
+      const target = path.join(dst, name);
+      if (fs.existsSync(target)) continue;
+      try {
+        fs.symlinkSync(path.join(src, name), target, process.platform === 'win32' ? 'junction' : 'dir');
+        made.push(path.join(rel, name));
+      } catch { /* 无权限建链接时跳过，由 Worker 报告 */ }
+    }
+  }
+  return made;
+}
+
+export function ensureWorktree(codeRepo, workerId, base = 'HEAD', links = []) {
   const top = git(codeRepo, ['rev-parse', '--show-toplevel']);
   if (!top.ok) return { ok: false, reason: 'not a git repo', cwd: codeRepo };
   const root = top.out;
@@ -44,7 +67,8 @@ export function ensureWorktree(codeRepo, workerId, base = 'HEAD') {
     if (!add.ok) return { ok: false, reason: add.err, cwd: root };
   }
   const gitdir = git(root, ['rev-parse', '--git-common-dir']).out;
-  return { ok: true, cwd: dir, branch, gitdir: path.resolve(root, gitdir) };
+  const linked = linkUntracked(root, dir, links);
+  return { ok: true, cwd: dir, branch, gitdir: path.resolve(root, gitdir), linked };
 }
 
 function fill(template, vars) {
@@ -70,10 +94,10 @@ export function workerPrompt({ ticketId, promptFile, cwd, branch, teamRoot, team
  * 后台拉起一个 Worker。
  * @returns {{ok:boolean, pid?:number, log?:string, command?:string[], reason?:string, cwd?:string}}
  */
-export function launchWorker({ host, hostCfg = {}, ticketId, workerId, promptFile, td, codeRepo, teamCli, dryRun = false }) {
+export function launchWorker({ host, hostCfg = {}, ticketId, workerId, promptFile, td, codeRepo, teamCli, dryRun = false, links = [] }) {
   const template = hostCfg.headless || DEFAULT_HEADLESS[host];
   if (!template) return { ok: false, reason: `宿主 ${host} 未配置 headless 命令` };
-  const wt = codeRepo ? ensureWorktree(codeRepo, workerId) : { ok: true, cwd: path.dirname(td), branch: '', gitdir: '' };
+  const wt = codeRepo ? ensureWorktree(codeRepo, workerId, 'HEAD', links) : { ok: true, cwd: path.dirname(td), branch: '', gitdir: '' };
   if (!wt.ok) return { ok: false, reason: `工作树创建失败：${wt.reason}` };
   const runs = path.join(td, 'runs');
   fs.mkdirSync(runs, { recursive: true });
@@ -99,6 +123,7 @@ export function launchWorker({ host, hostCfg = {}, ticketId, workerId, promptFil
     stdio: [viaStdin ? 'pipe' : 'ignore', out, out],
   });
   if (viaStdin) { child.stdin.end(prompt); }
+  fs.closeSync(out);                         // 父进程不持有日志句柄，dispatch 能立刻返回
   child.unref();
   return { ...record, pid: child.pid };
 }

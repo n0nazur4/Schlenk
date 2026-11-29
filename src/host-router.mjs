@@ -14,6 +14,8 @@ import path from 'node:path';
 export const DEFAULT_HOSTS = {
   version: 1,
   quotaFile: '',
+  /** 建 Worker 工作树时从主仓链接过去的未跟踪大目录（相对代码仓根），如 ["assets/robots"] */
+  worktreeLinks: [],
   hosts: {
     codex: {
       label: 'Codex',
