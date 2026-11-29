@@ -87,6 +87,7 @@ export function workerPrompt({ ticketId, promptFile, cwd, branch, teamRoot, team
     `   node ${teamCli} ticket report --id ${ticketId} --kind ready|blocked --conclusion "一行(<200字)" --gap "未完成项或空" --deliverable "主要文件"`,
     '   遇到额度/403 也照此回写（--kind blocked），系统会自动改派。',
     '4. 只做本工单范围。',
+    '5. 如果工作树里已有未提交改动，那是你上一次的进度：先 git status / git diff 看清楚，在此基础上继续，不要推倒重来。',
   ].join('\n');
 }
 
@@ -107,12 +108,14 @@ export function launchWorker({ host, hostCfg = {}, ticketId, workerId, promptFil
   });
   const pFile = path.join(runs, `${workerId}.prompt.md`);
   fs.writeFileSync(pFile, prompt, 'utf8');
-  const vars = { cwd: wt.cwd, team: td, gitdir: wt.gitdir, prompt, promptFile: pFile };
+  // 命令行参数只传一行指针：多行文本经 Windows cmd 传递会在换行处截断
+  const pointer = `读取并严格执行这个文件里的全部指示（Worker 工作包）：${pFile}`;
+  const vars = { cwd: wt.cwd, team: td, gitdir: wt.gitdir, prompt: pointer, promptFile: pFile };
   const argv = fill(template, vars);
   const log = path.join(runs, `${workerId}.${host}.log`);
   const viaStdin = argv[argv.length - 1] === '-';
   const record = { ok: true, host, ticketId, workerId, cwd: wt.cwd, branch: wt.branch, log,
-    command: argv.map((a) => (a === prompt ? '<prompt>' : a)) };
+    command: argv.map((a) => (a === pointer ? '<prompt>' : a)) };
   if (dryRun) return { ...record, dryRun: true };
   const out = fs.openSync(log, 'a');
   const child = spawn(argv[0], argv.slice(1), {

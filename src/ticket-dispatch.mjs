@@ -372,3 +372,24 @@ export function rerouteTicket(repo, td, { ticketId, exclude = [], dryRun = false
     codeRepo: t.launch?.codeRepo,
   });
 }
+
+/** 原地重启：同一宿主、同一工作树（保留已有改动）重新拉起 Worker，提示其接着做。 */
+export function relaunchTicket(repo, td, { ticketId, dryRun = false } = {}) {
+  const store = loadTickets(td);
+  const t = store.tickets.find((x) => x.id === ticketId);
+  if (!t || !t.assignment) {
+    const err = new Error(`ticket not assigned: ${ticketId}`);
+    err.code = 'BAD_TICKET';
+    throw err;
+  }
+  const host = t.assignment.host || (t.hostHistory || []).at(-1);
+  const workerId = t.assignment.workerId;
+  const promptFile = path.join(td, 'dsh-open', `${workerId}.md`);
+  const teamCli = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'team.mjs');
+  const res = launchWorker({
+    host, hostCfg: loadHosts(td).hosts[host] || {}, ticketId, workerId, promptFile, td,
+    codeRepo: t.launch?.codeRepo || repo, teamCli, dryRun, links: loadHosts(td).worktreeLinks || [],
+  });
+  reportTicket(td, { ticketId, kind: 'note', summary: `relaunch ${host} in ${res.cwd || '?'}`.slice(0, 200) });
+  return res;
+}

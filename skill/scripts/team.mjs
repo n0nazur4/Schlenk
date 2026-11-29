@@ -38,7 +38,7 @@ import {
   askSponsor,
   REPORT_KINDS,
 } from '../../src/router.mjs';
-import { dispatchTicket, rerouteTicket } from '../../src/ticket-dispatch.mjs';
+import { dispatchTicket, rerouteTicket, relaunchTicket } from '../../src/ticket-dispatch.mjs';
 import { routeHost, isQuotaError, loadHosts } from '../../src/host-router.mjs';
 import { gitLand, gitStatus } from '../../src/git-maint.mjs';
 import { digestTicket } from '../../src/writeback.mjs';
@@ -212,6 +212,11 @@ function cmdTicket(repo, args) {
     });
     console.log(JSON.stringify(proof, null, 2));
     if (!proof.ok) process.exitCode = 2;
+    return;
+  }
+  if (sub === 'relaunch') {
+    const r = relaunchTicket(repo, td, { ticketId: argVal(args, '--id'), dryRun: args.includes('--dry-run') });
+    console.log(JSON.stringify({ ok: r.ok, host: r.host, cwd: r.cwd, log: r.log, reason: r.reason }, null, 2));
     return;
   }
   if (sub === 'reroute') {
