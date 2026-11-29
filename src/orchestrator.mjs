@@ -600,7 +600,22 @@ export function decideAccept(repo, td, opts = {}) {
   parseAcceptScore(opts.score);
   parseFixups(opts.fixups);
   const data = loadModules(td);
-  const mod = data.modules.find((m) => m.id === opts.moduleId || m.title === opts.moduleId);
+  let mod = data.modules.find((m) => m.id === opts.moduleId || m.title === opts.moduleId)
+    || (opts.ticketId && !opts.moduleId ? data.modules.find((m) => m.ticketId === opts.ticketId) : null);
+  // 直接派的工单（ticket dispatch）没有模块：按单号验收时自动登记一个模块，评分与看板照常
+  let ticketLevel = false;
+  if (!mod && opts.ticketId && !opts.moduleId) {
+    const t = loadTickets(td).tickets.find((x) => x.id === opts.ticketId);
+    if (!t) bad(`没有工单 ${opts.ticketId}`);
+    mod = { id: `m-${t.id}`, parentId: data.modules[0]?.parentId || 'goal', title: t.title,
+      deliverable: opts.deliverable || '', deps: [], status: 'for-review', ticketId: t.id,
+      workerId: t.assignment?.workerId || '' };
+    data.modules.push(mod);
+    saveModules(td, data);
+    ticketLevel = true;
+  } else if (mod && opts.ticketId && !opts.moduleId) {
+    ticketLevel = true;
+  }
   if (!mod) bad(`没有模块 ${opts.moduleId || ''}`);
   const ticket = ticketForAccept(td, mod, opts);
   const charter = loadCharter(td);
@@ -609,7 +624,10 @@ export function decideAccept(repo, td, opts = {}) {
   const missing = (opts.missing || []).map((m) => assertOneLine(m, 'missing'));
   const threshold = policy.acceptanceThreshold || 'all-criteria';
   let unmet = [];
-  if (threshold === 'deliverable-only') {
+  if (ticketLevel) {
+    // 工单级验收：以管理员给出的 --met 为准（工单目标本身就是验收条件）
+    unmet = met.length ? [] : ['未给出验收依据（--met）'];
+  } else if (threshold === 'deliverable-only') {
     const label = mod.deliverable || '';
     const ok = (label && criterionMet(repo, label, met.length ? met : [label])) || met.includes(label);
     if (!ok) unmet = [label || '无交付物'];
