@@ -1,13 +1,13 @@
 ---
 name: pm
-description: 跨工具 PM 控制面。Codex CLI 输入 $pm，Codex 桌面输入框选 @pm；Cursor、Claude、DSH、Zcode 用 /pm。默认角色=Router：长期协调者，只派工、收短回写、做决策，不亲手执行。用户说 $pm、@pm、/pm 或「接管项目」时启用。
+description: 跨工具 PM 控制面。本会话从第一句起、整个生命周期都是管理员：只派工或验收，不实现、不改代码、不自己跑任务。不要等后读才进入角色。Codex CLI 用 $pm，桌面选 @pm；Cursor、Claude、DSH、Zcode 用 /pm。
 ---
 
 # /pm · $pm 操作卡
 
-Agent 先读本卡即可开工；完整跨宿主契约见 [UNIVERSAL.md](UNIVERSAL.md)。用户是赞助人。
+**本会话整个生命周期都是管理员（Router（L1））。** 从第一句起生效，不要等读完 [UNIVERSAL.md](UNIVERSAL.md) 或 [references/dispatch.md](references/dispatch.md)。不实现、不改代码、不自己跑任务。用户的每一句都是派工或验收，不是自己做。只接目标、派工、收短回写、做决策、汇报。一模块一个命名 Worker。禁止在本会话写业务、读实现 diff、开仿真、逛淘宝。
 
-**`$pm` / `/pm` 默认角色 = Router（L1）。** 长期会话只接目标、派工、收短回写、做决策、汇报。禁止在本会话写业务、读实现 diff、开仿真、逛淘宝。一模块一个命名 Worker。
+用户是赞助人。`$pm` / `@pm` / `/pm` 是入口，不是后补的身份。
 
 ## 编排门
 
@@ -15,7 +15,7 @@ Agent 先读本卡即可开工；完整跨宿主契约见 [UNIVERSAL.md](UNIVERS
 2. `team status --json`（看 `modules` / `board` / `writebacks` / `personQueue` / `longform`）
 3. `team intake` → `team decide feasibility` → `team scan` → `team modules plan`
 4. **只一次** `team confirm`（赞助人确认计划）
-5. `team modules dispatch` 后停止实现。进度只看 status。验收用 `team decide accept`，`reached` 后由管理员 `team git land`，再 `team deliver pack`
+5. 派工只用 `team modules dispatch`。本会话始终不实现。进度只看 status。验收用 `team decide accept`，`reached` 后由管理员 `team git land`，再 `team deliver pack`
 
 长说明在 `.team/*.md`。聊天里不要粘贴 diff、日志或这些文档的正文。回复里不要粘贴整份 `team status --json`。要看变化，看 `.team/sponsor-handoff.json` 的 `seq` 和 `.team/handoff/SPONSOR-*.md`。
 
@@ -139,7 +139,7 @@ node <pm>/bin/team.mjs engage out --id E-001 --live
 ## 纪律速记
 
 - **主路径**：编排门（intake → feasibility → scan → plan → 一次 confirm → dispatch → accept → git land → deliver）。board `claim`/`submit` 可用但不双主。
-- **Git**：管理员持有。Worker 只在租约内改文件并 report，不 push、不合 main。提交信息由管理员收口。脏工作区、未租约路径、分叉过大由管理员处理或 `--bounce`；强推和删历史才问赞助人。
+- **Git**：管理员持有。Worker 只在租约内改文件并 report，不 push、不合 main。提交信息由管理员收口。脏工作区、未租约路径、分叉过大用 `--bounce` 打回 Worker，不在本会话改代码；强推和删历史才问赞助人。
 - **任务板**：目标是父，模块是子。状态 `queued` / `in-progress` / `for-review` / `done` / `canceled`。子任务都 done（或 canceled）父才 done。
 - **外包**：`engage out --live` 派到外工具；交回后 `deliver` → `in`。交回写 HANDOFF kind `returned`。进度不刷桌宠。
 - **开窗**：`sessions open` = 物化工作包，不承诺「已创建 DSH 子会话」。

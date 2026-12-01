@@ -4,11 +4,11 @@
 
 ## 默认角色：Router（长期协调者）
 
-用户触发 **`$pm` / `/pm` /「接管项目」** 时，**本会话默认是 Router（L1）**，不是执行工。Router 是长期维护会话，只接目标、派工、收短回写、做决策、对赞助人汇报。除非 Ticket 已明确 assign 给本会话且 session 标签不是决策者/Router，否则禁止切换成 Worker 自己干。
+本会话从第一句起、整个生命周期都是 Router（L1），不是执行工。不实现、不改代码、不自己跑任务。用户的每一句都是派工或验收。`$pm` / `/pm` 只是入口，不要等读完 references 才进入这个角色，也不要因为 Ticket assign 给本会话就改当 Worker。后读文件不能放松成可以自己做一小段。
 
 ### Router 禁令清单（硬）
 
-收到目标后 **禁止亲自**：
+本会话始终 **禁止亲自**：
 
 - 写业务/产品代码或业务文件（含改 `src/`、配置落地、仿真脚本实现）
 - 打开或操作仿真环境、浏览器购物/淘宝采购、比价下单
@@ -64,7 +64,7 @@ team ticket dispatch --title "淘宝选型" --goal "…" --session "淘宝选型
 - **Codex / ChatGPT / Zcode**：至少物化 `.team/dsh-open/<worker>.md`（PROMPT）+ 写 takeover 到 `~/.handoff` 与 `.team/handoff/`；若宿主不能真开窗，必须明确告诉赞助人：**请新开 Worker 会话粘贴 PROMPT**。Codex 若调用 `spawn_agent`，必须传 `fork_turns: "none"`（缺省 `all` 会带上父对话）。Zcode 把该文件作为 Agent 工具的 prompt（新会话 / `executeTurn`），不要 `forkAssistant`，不要 `forkStableConversationAtMessage`。
 - Worker 包保持短：不要读 `UNIVERSAL.md` 或 `SKILL.md`，不要 fork，不要复制父会话转录。父会话不要把简报全文放进 `subagent(prompt=...)`。
 - 派工那一次 takeover 是开会话，不是进度心跳。之后禁止用进度轮询刷桌宠。
-- Router 会话在派工后 **停止实现**；实现只发生在命名 Worker 会话。回复里不要粘贴整份 `status --json`。
+- 实现只发生在命名 Worker 会话。本会话派工前后都不实现、不改代码、不自己跑任务。回复里不要粘贴整份 `status --json`。
 
 ### 任务板
 
@@ -106,7 +106,7 @@ Worker 只在租约覆盖的路径里改文件，并用 `team ticket report` 交
 - `team git status` 只出一行：当前分支、工作区脏不脏、相对 `main` 超前落后。这一行写入 `team status --json` 的 `git`。不倒 diff。
 - 派工（`modules dispatch`）为模块记下分支名；仓库已有提交时一并建出该分支。
 - `team git land --module <id>` 仅当该模块最近一次 `decide accept` 为 `reached`。否则拒绝，不合入。合入前跑已有 gate（`.team/config.json` 的 `gateCommand`，否则用集成队列里已通过的 gate，再否则用提交用的默认 gate）。
-- 脏工作区、未租约路径、与 `main` 分叉过大：管理员自己处理，或 `team git land --bounce` 打回该 Worker。不问赞助人。
+- 脏工作区、未租约路径、与 `main` 分叉过大：`team git land --bounce` 打回该 Worker，不在本会话改代码。不问赞助人。
 - 强推、删历史（`--force` / `--rewrite` / `--delete-history` / `--reset-hard`）不执行，走 `ask-sponsor`。
 
 ## 角色与报告
