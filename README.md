@@ -119,8 +119,7 @@ scripts/               smoke:*
 
 ## 生成发行包
 
-从干净的 Git 工作树运行 `npm test`，再运行 `npm pack --pack-destination <输出目录>`，为生成的 tarball 记录 SHA256。
-| 归档 | `archive/v1-2026-11-05` |
+从干净的 Git 工作树运行 `npm test`，再运行 `npm pack --pack-destination <输出目录>`，为生成的 tarball 记录 SHA256。旧版归档在 `archive/v1-2026-11-05`。
 
 ## 测试 / smoke
 
