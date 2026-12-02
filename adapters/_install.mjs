@@ -12,7 +12,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -87,7 +86,9 @@ function writeSnippet(host, repo) {
   const target = path.join(repo, conf.file);
   const marker = `<!-- project-team-pm:${host}:begin -->`;
   const endMarker = `<!-- project-team-pm:${host}:end -->`;
-  let snippet = fs.readFileSync(snippetPath, 'utf8');
+  const installedRoot = pmRoot.split(path.sep).join('/');
+  let snippet = fs.readFileSync(snippetPath, 'utf8')
+    .replace(/[a-z]:\/(?:[^/`\r\n]+\/)*project-team-pm(?=[/`])/gi, () => installedRoot);
   snippet = `${marker}\n${snippet.trim()}\n${endMarker}\n`;
   let existing = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : '';
   if (existing.includes(marker)) {
@@ -100,32 +101,14 @@ function writeSnippet(host, repo) {
 }
 
 function linkSkillDir(dest) {
-  if (fs.existsSync(dest)) {
-    try {
-      const st = fs.lstatSync(dest);
-      if (st.isSymbolicLink() || (process.platform === 'win32' && st.isDirectory())) {
-        if (process.platform === 'win32') {
-          spawnSync('cmd', ['/c', 'rmdir', dest], { stdio: 'inherit', windowsHide: true });
-        } else {
-          fs.unlinkSync(dest);
-        }
-      } else {
-        fs.rmSync(dest, { recursive: true, force: true });
-      }
-    } catch (e) {
-      console.warn(`[adapters] could not remove old skill at ${dest}: ${e.message}`);
+  const existing = fs.lstatSync(dest, { throwIfNoEntry: false });
+  if (existing) {
+    if (!existing.isSymbolicLink()) {
+      throw new Error(`Existing skill at ${dest} is a regular file or directory. Move it to a backup before linking this package.`);
     }
+    fs.unlinkSync(dest);
   }
-  if (process.platform === 'win32') {
-    const r = spawnSync('cmd', ['/c', 'mklink', '/J', dest, skillSrc], { encoding: 'utf8', windowsHide: true });
-    if (r.status !== 0) {
-      console.error(r.stdout || '');
-      console.error(r.stderr || '');
-      throw new Error(`mklink failed for ${dest}`);
-    }
-  } else {
-    fs.symlinkSync(skillSrc, dest, 'dir');
-  }
+  fs.symlinkSync(skillSrc, dest, process.platform === 'win32' ? 'junction' : 'dir');
   console.log(`[adapters] skill junction ${dest} → ${skillSrc}`);
   return dest;
 }

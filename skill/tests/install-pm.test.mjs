@@ -50,6 +50,39 @@ test('_install.mjs --skill pm links into host skills dir', () => {
   assert.ok(st.isSymbolicLink() || st.isDirectory());
   assert.ok(fs.existsSync(path.join(dest, 'SKILL.md')));
   assert.ok(fs.existsSync(path.join(dest, 'UNIVERSAL.md')));
+  const update = spawnSync(process.execPath, [install, '--host', 'cursor', '--skill', 'pm'], {
+    encoding: 'utf8',
+    env: { ...process.env, HOME: home, USERPROFILE: home },
+  });
+  assert.equal(update.status, 0, update.stderr || update.stdout);
+  assert.equal(fs.realpathSync(dest), fs.realpathSync(skillSrc));
+});
+
+test('_install.mjs adapts project instructions to its actual installation path', () => {
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-adapter-project-'));
+  const result = spawnSync(process.execPath, [install, '--host', 'codex', '--repo', project], {
+    encoding: 'utf8',
+    cwd: project,
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const instructions = fs.readFileSync(path.join(project, 'AGENTS.md'), 'utf8');
+  const installedRoot = root.split(path.sep).join('/');
+  assert.ok(instructions.includes(`${installedRoot}/skill/UNIVERSAL.md`));
+});
+
+test('_install.mjs preserves a regular skill directory', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-existing-skill-'));
+  const directory = path.join(home, '.codex', 'skills', 'pm');
+  fs.mkdirSync(directory, { recursive: true });
+  const custom = path.join(directory, 'SKILL.md');
+  fs.writeFileSync(custom, '# Existing skill\n');
+  const result = spawnSync(process.execPath, [install, '--host', 'codex', '--skill', 'pm'], {
+    encoding: 'utf8',
+    env: { ...process.env, HOME: home, USERPROFILE: home },
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /regular file or directory/);
+  assert.equal(fs.readFileSync(custom, 'utf8'), '# Existing skill\n');
 });
 
 test('_install.mjs --skill alone (no host) exits 0 and accepts pm', () => {

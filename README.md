@@ -23,7 +23,7 @@ $pmRoot = Join-Path (npm root --global) 'project-team-pm'
 node (Join-Path $pmRoot 'adapters/_install.mjs') --host codex --skill pm
 ```
 
-其他宿主可将 `codex` 改成 `cursor`、`dsh`、`claude-code` 或 `zcode`。按项目使用 CLI 时，从该项目目录运行以下命令。
+其他宿主可将 `codex` 改成 `cursor`、`dsh`、`claude-code` 或 `zcode`。如果目标 `pm` 已经是普通目录，先备份，再运行技能安装命令。按项目使用 CLI 时，从该项目目录运行以下命令。
 
 ```bash
 team init

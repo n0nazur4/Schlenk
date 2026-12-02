@@ -17,7 +17,7 @@
     "test": "node --test skill/tests/*.test.mjs",
     "smoke": "powershell -ExecutionPolicy Bypass -File ./scripts/smoke-fixture.ps1",
     "smoke:pintu": "powershell -ExecutionPolicy Bypass -File ./scripts/smoke-pintu.ps1",
-    "install:dsh": "powershell -ExecutionPolicy Bypass -File ./adapters/dsh/install-dsh.ps1",
+    "install:dsh": "node ./adapters/_install.mjs --host dsh --skill pm",
     "install:pm": "node ./adapters/_install.mjs --skill pm",
     "smoke:engage": "powershell -ExecutionPolicy Bypass -File ./scripts/smoke-engage.ps1",
     "smoke:run": "powershell -ExecutionPolicy Bypass -File ./scripts/smoke-run.ps1",
@@ -35,7 +35,11 @@
     "scripts",
     "docs",
     "README.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "!adapters/cursor/_gen-cursor-open-materials.mjs",
+    "!adapters/cursor/_gen-named-sessions.mjs",
+    "!adapters/cursor/team-auto.ps1",
+    "!adapters/dsh/install-dsh.ps1"
   ],
   "license": "MIT"
 }
