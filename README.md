@@ -1,6 +1,6 @@
 # project-team-pm
 
-跨工具项目管理控制面（**Phase A–F** · `0.3.1-phase-f`）。
+跨工具项目管理 CLI 和 `pm` 技能。需要 Node.js 20 或更新版本。
 
 赞助人 → 项目经理(L1) → 能力线(L2) → 执行(L3)。真相在 `.team/` 状态机；路径租约先于并行目录。
 
@@ -12,7 +12,27 @@
 
 装好 `pm` skill 后，对任何已接入的 AI 说上面这句即可接管，不必再粘长说明。
 
-## 快速开始
+## 安装发行包
+
+从 [GitHub Releases](https://github.com/akane-503/project-team-pm/releases) 下载 `project-team-pm-0.3.1.tgz` 和 `SHA256SUMS.txt`。核对校验值后安装。
+
+```powershell
+Get-FileHash .\project-team-pm-0.3.1.tgz -Algorithm SHA256
+npm install --global .\project-team-pm-0.3.1.tgz
+$pmRoot = Join-Path (npm root --global) 'project-team-pm'
+node (Join-Path $pmRoot 'adapters/_install.mjs') --host codex --skill pm
+```
+
+其他宿主可将 `codex` 改成 `cursor`、`dsh`、`claude-code` 或 `zcode`。按项目使用 CLI 时，从该项目目录运行以下命令。
+
+```bash
+team init
+team plan "做一个 demo"
+team confirm
+team status --json
+```
+
+## 源码开发
 
 ```bash
 npm run install:pm           # 把 skill/ 链到 Cursor / Codex / DSH / Claude / Zcode 的 skills 目录（名 pm）
@@ -33,7 +53,7 @@ node adapters/_install.mjs --skill pm
 node adapters/_install.mjs --host cursor --skill pm
 ```
 
-期望 junction（本机示例根目录 `D:\01_Projects\Active\project-team-pm`）：
+技能安装器会把所选宿主的 `pm` 技能目录链接到当前安装的 `skill/`。
 
 | 宿主 | skills 路径 |
 |---|---|
@@ -69,26 +89,21 @@ node bin/team.mjs run --once --spawn --host dsh      # claim 后按节点开窗
 
 细节：`adapters/dsh/README.md` · `skill/SKILL.md`
 
-## ai-pet 交接
+## ToolPerch（ai-pet）对接
+
+PM 可单独运行。启用 ToolPerch 的 PM 对接时，请将 `TEAM_PM_CLI` 设为已安装的 `bin/team.mjs` 绝对路径，并从已设置此环境变量的环境启动 ToolPerch。Windows 默认全局 npm 目录安装通常可自动识别。
+
+```powershell
+$pmRoot = Join-Path (npm root --global) 'project-team-pm'
+$env:TEAM_PM_CLI = Join-Path $pmRoot 'bin/team.mjs'
+```
+
+项目状态接口是 `team status --json` 和 `team ticket list`。交接桥可将交接包写给桌宠。
 
 ```bash
 node bin/team.mjs handoff --live --to aipet --file <path>
 # 写入 ~/.handoff/latest.txt；桌宠需含 Phase F handoff-external（见下方）
 ```
-
-**安装版 `AI桌宠` 默认不含本分支代码。** 要看交接气泡：
-
-```powershell
-cd D:\01_Projects\Active\ai-pet
-git checkout cursor/phase-f-unblock-2fd8
-npm test
-# 独立 user-data-dir，避开安装版单实例锁
-$env:AIPET_PROOF_OUT = "...\phase-f-aipet-live-handoff.png"
-$env:AIPET_DEBUG_SCRIPT = ".\scripts\proof-phase-f-handoff.js"
-.\node_modules\electron\dist\electron.exe . --user-data-dir=$env:TEMP\aipet-phase-f-dev
-```
-
-或合并 [ai-pet PR #1](https://github.com/akane-503/ai-pet/pull/1) 后重装/覆盖产品包。
 
 ## 布局
 
@@ -102,12 +117,9 @@ adapters/aipet/        handoff --live
 scripts/               smoke:*
 ```
 
-## 分支 / 备份
+## 生成发行包
 
-| 项 | 值 |
-|---|---|
-| 工作分支 | `cursor/phase-f-unblock-2fd8` |
-| 备份 tag | `backup/pre-phase-f-20261106` |
+从干净的 Git 工作树运行 `npm test`，再运行 `npm pack --pack-destination <输出目录>`，为生成的 tarball 记录 SHA256。
 | 归档 | `archive/v1-2026-11-05` |
 
 ## 测试 / smoke
