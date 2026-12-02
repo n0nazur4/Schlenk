@@ -12,6 +12,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const windowsBackground = fileURLToPath(new URL('./windows-background.mjs', import.meta.url));
 
 /** 默认 headless 模板（与 DEFAULT_HOSTS 的宿主 id 对应；可在 hosts.json 覆盖） */
 export const DEFAULT_HEADLESS = {
@@ -117,16 +120,34 @@ export function launchWorker({ host, hostCfg = {}, ticketId, workerId, promptFil
   const record = { ok: true, host, ticketId, workerId, cwd: wt.cwd, branch: wt.branch, log,
     command: argv.map((a) => (a === pointer ? '<prompt>' : a)) };
   if (dryRun) return { ...record, dryRun: true };
+
+  if (process.platform === 'win32') {
+    // Only the supervisor detaches. The worker and its CLI shims share a hidden console.
+    const child = spawn(process.execPath, [
+      windowsBackground,
+      JSON.stringify({ argv, promptFile: viaStdin ? pFile : null, log }),
+    ], { cwd: wt.cwd, detached: true, windowsHide: true, stdio: 'ignore' });
+    child.once('error', (error) => fs.appendFileSync(log, `[pm] ${error.message}\n`));
+    child.unref();
+    return child.pid === undefined
+      ? { ...record, ok: false, reason: '后台启动器未能启动' }
+      : { ...record, pid: child.pid };
+  }
+
   const out = fs.openSync(log, 'a');
-  const child = spawn(argv[0], argv.slice(1), {
-    cwd: wt.cwd,
-    detached: true,
-    windowsHide: true,
-    shell: process.platform === 'win32',      // npm 全局命令在 Windows 上是 .cmd
-    // stdin 直接接提示词文件句柄：detached + shell 的管道在 Windows 上可能收不到数据
-    stdio: [viaStdin ? fs.openSync(pFile, 'r') : 'ignore', out, out],
-  });
-  fs.closeSync(out);                         // 父进程不持有日志句柄，dispatch 能立刻返回
-  child.unref();
-  return { ...record, pid: child.pid };
+  let input;
+  try {
+    input = viaStdin ? fs.openSync(pFile, 'r') : 'ignore';
+    const child = spawn(argv[0], argv.slice(1), {
+      cwd: wt.cwd, detached: true, stdio: [input, out, out],
+    });
+    child.once('error', (error) => fs.appendFileSync(log, `[pm] ${error.message}\n`));
+    child.unref();
+    return child.pid === undefined
+      ? { ...record, ok: false, reason: '宿主未能启动' }
+      : { ...record, pid: child.pid };
+  } finally {
+    if (typeof input === 'number') fs.closeSync(input);
+    fs.closeSync(out);
+  }
 }
