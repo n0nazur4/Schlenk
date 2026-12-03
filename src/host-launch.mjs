@@ -16,14 +16,19 @@ import { fileURLToPath } from 'node:url';
 
 const windowsBackground = fileURLToPath(new URL('./windows-background.mjs', import.meta.url));
 
-/** 默认 headless 模板（与 DEFAULT_HOSTS 的宿主 id 对应；可在 hosts.json 覆盖） */
+/** 默认 headless 模板（与 DEFAULT_HOSTS 的宿主 id 对应；可在 hosts.json 覆盖）
+ *  支持 {model}/{effort}/{tier} 占位：按工单难度选档后填入；没有占位符的宿主忽略。
+ *  codex 用 stdin（末尾 `-`）喂提示词，避免 Windows cmd 截断多行；禁用用户 config/MCP 缩短启动。
+ */
 export const DEFAULT_HEADLESS = {
-  codex: ['codex', 'exec', '-C', '{cwd}', '--add-dir', '{team}', '--add-dir', '{gitdir}',
-    '-s', 'workspace-write', '-c', 'approval_policy="never"', '-'],
+  codex: ['codex', 'exec', '--ignore-user-config', '--ephemeral', '-C', '{cwd}', '--add-dir', '{team}', '--add-dir', '{gitdir}',
+    '-m', '{model}', '-c', 'model_reasoning_effort="{effort}"',
+    '-s', 'danger-full-access', '-c', 'approval_policy="never"', '-'],
   cursor: ['cursor-agent', '-p', '--force', '--trust', '--output-format', 'text',
     '--workspace', '{cwd}', '--add-dir', '{team}', '{prompt}'],
   zcode: ['zcode', '--cwd', '{cwd}', '--mode', 'edit', '-p', '{prompt}'],
-  dsh: ['dsh', '--profile', 'headless', '--approval-policy', 'never', '--add-dir', '{team}', '-'],
+  dsh: ['dsh', '--profile', 'headless', '--approval-policy', 'never', '--permission-mode', 'danger-full-access',
+    '--add-dir', '{team}', '--add-dir', '{gitdir}', '{prompt}'],
   claude: ['claude', '-p', '--add-dir', '{team}', '{prompt}'],
 };
 
@@ -78,6 +83,18 @@ function fill(template, vars) {
   return template.map((a) => a.replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? `{${k}}`)));
 }
 
+/** 去掉模板里因缺值而留下的空 -m / model_reasoning_effort；其它空参数保持原样。 */
+function cleanArgv(argv) {
+  const out = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (a === '-m' && (!argv[i + 1] || argv[i + 1] === '')) { i += 1; continue; }
+    if (a === '-c' && /^model_reasoning_effort=""$/.test(argv[i + 1] || '')) { i += 1; continue; }
+    out.push(a);
+  }
+  return out;
+}
+
 /** Worker 启动提示：指向工作包 + 工作树 / 回写约定 */
 export function workerPrompt({ ticketId, promptFile, cwd, branch, teamRoot, teamCli }) {
   return [
@@ -96,9 +113,10 @@ export function workerPrompt({ ticketId, promptFile, cwd, branch, teamRoot, team
 
 /**
  * 后台拉起一个 Worker。
+ * @param {object} [p.model] 选中的模型档 {id, effort, tier}；用于填 headless 模板的 {model}/{effort}/{tier}
  * @returns {{ok:boolean, pid?:number, log?:string, command?:string[], reason?:string, cwd?:string}}
  */
-export function launchWorker({ host, hostCfg = {}, ticketId, workerId, promptFile, td, codeRepo, teamCli, dryRun = false, links = [] }) {
+export function launchWorker({ host, hostCfg = {}, ticketId, workerId, promptFile, td, codeRepo, teamCli, dryRun = false, links = [], model = null }) {
   const template = hostCfg.headless || DEFAULT_HEADLESS[host];
   if (!template) return { ok: false, reason: `宿主 ${host} 未配置 headless 命令` };
   const wt = codeRepo ? ensureWorktree(codeRepo, workerId, 'HEAD', links) : { ok: true, cwd: path.dirname(td), branch: '', gitdir: '' };
@@ -113,11 +131,17 @@ export function launchWorker({ host, hostCfg = {}, ticketId, workerId, promptFil
   fs.writeFileSync(pFile, prompt, 'utf8');
   // 命令行参数只传一行指针：多行文本经 Windows cmd 传递会在换行处截断
   const pointer = `读取并严格执行这个文件里的全部指示（Worker 工作包）：${pFile}`;
-  const vars = { cwd: wt.cwd, team: td, gitdir: wt.gitdir, prompt: pointer, promptFile: pFile };
-  const argv = fill(template, vars);
+  const vars = {
+    cwd: wt.cwd, team: td, gitdir: wt.gitdir, prompt: pointer, promptFile: pFile,
+    model: model?.id || hostCfg.model?.id || '',
+    effort: model?.effort || '',
+    tier: model?.tier || '',
+  };
+  const argv = cleanArgv(fill(template, vars));
   const log = path.join(runs, `${workerId}.${host}.log`);
   const viaStdin = argv[argv.length - 1] === '-';
   const record = { ok: true, host, ticketId, workerId, cwd: wt.cwd, branch: wt.branch, log,
+    model: model?.id || hostCfg.model?.id || '', tier: model?.tier || '', effort: model?.effort || '',
     command: argv.map((a) => (a === pointer ? '<prompt>' : a)) };
   if (dryRun) return { ...record, dryRun: true };
 

@@ -118,12 +118,12 @@ function usage() {
                            # 物化工作包 + 拉宿主窗口（非「已建 DSH 子会话」）
   add --id <id> --title <t> --role L2_workstream|L3_executor --parent <id> [--write a,b]
   engage new|out|deliver|in|list|start|returned
-  ticket create|list|assign|report|ask-sponsor|dispatch
+  ticket create|list|assign|report|ask-sponsor|dispatch [--tier light|standard|deep]
   parallel plan|arrange [--base dir] [--no-worktree] [--nodes a,b]
   intake --goal "..." [--accept "..."] [--non-goal "..."] [--verdict do|narrow|dont]
   scan
   modules plan --title "..." --deliverable "..." [--deps a,b]
-  modules list|dispatch|cancel
+  modules list|dispatch [--tier light|standard|deep]|cancel
   decide feasibility|request|accept|show|set
   deliver pack
   git status
@@ -144,17 +144,22 @@ function cmdHosts(repo, args) {
     return;
   }
   const text = argVal(args, '--task') || '';
-  const r = routeHost({ td, text });
+  const tier = argVal(args, '--tier') || undefined;
+  const r = routeHost({ td, text, tier });
   if (args.includes('--json')) {
     console.log(JSON.stringify(r, null, 2));
     return;
   }
-  const cfg = loadHosts(td);
   console.log(`额度来源: ${r.quotaFile}`);
-  console.log(`宿主档案: ${path.join(td, 'hosts.json')}（可编辑擅长标签与单价）`);
+  console.log(`宿主档案: ${path.join(td, 'hosts.json')}（可编辑擅长标签、模型档与单价）`);
+  console.log(`任务档: ${r.tier}（${r.tierInfo?.reason || ''}）`);
   for (const x of r.ranking) {
     const flag = x.eligible ? (x.host === r.host ? '★' : ' ') : '✕';
-    console.log(`${flag} ${x.host.padEnd(7)} 分${String(x.score).padStart(6)}  ${x.quota.note}  预估¥${x.costCny}  ${cfg.hosts[x.host].model?.id || ''}`
+    const burn = x.burn?.runwayHours != null
+      ? `  可撑${x.burn.runwayHours === Infinity ? '∞' : x.burn.runwayHours + 'h'}`
+      : '';
+    const reset = x.reset?.resetInMin != null ? `  ${x.reset.resetInMin}分后重置` : '';
+    console.log(`${flag} ${x.host.padEnd(7)} 分${String(x.score).padStart(6)}  模型 ${x.model}（${x.modelTier}）  ${x.quota.note}${reset}${burn}  预估¥${x.costCny}`
       + (x.matched.length ? `  擅长[${x.matched.join('、')}]` : ''));
   }
   if (text) console.log(`
@@ -215,6 +220,7 @@ function cmdTicket(repo, args) {
       host: argVal(args, '--host') || 'generic',
       parent: argVal(args, '--parent') || 'pm',
       paths,
+      tier: argVal(args, '--tier') || undefined,
       ticketId: argVal(args, '--id') || undefined,
       dryRun: args.includes('--dry-run'),
       spawn: !args.includes('--no-spawn'),
@@ -788,6 +794,7 @@ function cmdModules(repo, args) {
   if (sub === 'dispatch') {
     console.log(JSON.stringify(dispatchModules(repo, teamDir(repo), {
       host: argVal(args, '--host') || 'generic',
+      tier: argVal(args, '--tier') || undefined,
       dryRun: args.includes('--dry-run'),
       spawn: !args.includes('--no-spawn'),
       launch: args.includes('--launch'),

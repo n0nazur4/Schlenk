@@ -12,7 +12,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { quotaState, hostQuota, routeHost, isQuotaError, DEFAULT_HOSTS } from '../../src/host-router.mjs';
+import { quotaState, hostQuota, routeHost, isQuotaError, DEFAULT_HOSTS, inferTier, selectModel } from '../../src/host-router.mjs';
+import { recordSnapshots, loadHistory, burnFor } from '../../src/quota-history.mjs';
+import { launchWorker } from '../../src/host-launch.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const cli = path.join(root, 'skill', 'scripts', 'team.mjs');
@@ -173,4 +175,104 @@ test('CLI：--launch 为工单建独立工作树并生成 headless 命令；额�
     '--conclusion', '中断', '--gap', '403 预扣费额度失败'], env);
   assert.match(r.stdout, /"rerouted": true/);
   assert.match(r.stdout, /已在后台拉起/);
+});
+
+test('quotaState：返回已用比例与重置剩余分钟', () => {
+  const s = quotaState({ ok: true, at: NOW, windows: [{ label: '5小时', usedPercent: 87, resetAt: NOW / 1000 + 1800 }] }, cfg, NOW);
+  assert.equal(s.usedPercent, 87);
+  assert.equal(s.resetInMin, 30);
+  assert.ok(s.resetAt > NOW);
+  const bal = quotaState({ ok: true, at: NOW, balance: 80, currency: 'CNY' }, cfg, NOW);
+  assert.equal(bal.balance, 80);
+  assert.equal(bal.currency, 'CNY');
+});
+
+test('quota-history：按快照首尾差算余额消耗速度与 runway', () => {
+  const td = fs.mkdtempSync(path.join(os.tmpdir(), 'team-burn-'));
+  recordSnapshots(td, { deepseek: { ok: true, at: NOW, balance: 100, currency: 'CNY' } }, NOW);
+  recordSnapshots(td, { deepseek: { ok: true, at: NOW + 3600_000, balance: 70, currency: 'CNY' } }, NOW + 3600_000);
+  const store = loadHistory(td);
+  const b = burnFor(store, 'deepseek', NOW + 3600_000);
+  assert.ok(b, '两个样本应能估速率');
+  assert.equal(b.balanceDropPerHour, 30);
+  assert.ok(b.runwayHours > 2.2 && b.runwayHours < 2.5, `runway 70/30≈2.3h，实际 ${b.runwayHours}`);
+  assert.equal(b.samples, 2);
+});
+
+test('inferTier/selectModel：轻任务走轻量档，版本整合走强档', () => {
+  const td = fs.mkdtempSync(path.join(os.tmpdir(), 'team-tier-'));
+  const light = inferTier({ text: '核对文档清单与文案', paths: ['README.md'] });
+  assert.equal(light.tier, 'light');
+  const deep = inferTier({ text: '版本整合与发布说明', paths: [] });
+  assert.equal(deep.tier, 'deep');
+  assert.equal(selectModel(DEFAULT_HOSTS.hosts.codex, 'light').id, 'gpt-6.1-terra');
+  assert.equal(selectModel(DEFAULT_HOSTS.hosts.codex, 'light').effort, 'low');
+  assert.equal(selectModel(DEFAULT_HOSTS.hosts.codex, 'deep').id, 'gpt-6.2-sol');
+  assert.equal(selectModel(DEFAULT_HOSTS.hosts.codex, 'deep').effort, 'high');
+  assert.equal(selectModel(DEFAULT_HOSTS.hosts.dsh, 'light').id, 'deepseek-chat');
+  assert.ok(fs.existsSync(path.join(td)), '临时目录可用');
+});
+
+test('routeHost：按难度选模型档；显式 --tier 覆盖推断', () => {
+  const td = fs.mkdtempSync(path.join(os.tmpdir(), 'team-tier-route-'));
+  const snaps = healthySnapshots(NOW);
+  const light = routeHost({ td, text: '核对文档清单与文案', paths: ['README.md'], exclude: ['cursor', 'zcode', 'dsh', 'claude'], quota: { snapshots: snaps }, now: NOW });
+  assert.equal(light.host, 'codex');
+  assert.equal(light.model, 'gpt-6.1-terra');
+  assert.equal(light.tier, 'light');
+  const deep = routeHost({ td, text: '版本整合与发布说明', exclude: ['cursor', 'zcode', 'dsh', 'claude'], quota: { snapshots: snaps }, now: NOW });
+  assert.equal(deep.model, 'gpt-6.2-sol');
+  assert.equal(deep.tier, 'deep');
+  const forced = routeHost({ td, text: '核对文档清单', tier: 'deep', exclude: ['cursor', 'zcode', 'dsh', 'claude'], quota: { snapshots: snaps }, now: NOW });
+  assert.equal(forced.tier, 'deep');
+  assert.match(forced.reason, /显式指定/);
+});
+
+test('routeHost：额度消耗过快（runway 不足）的宿主被降分', () => {
+  const make = () => fs.mkdtempSync(path.join(os.tmpdir(), 'team-runway-'));
+  const empty = make();
+  const burned = make();
+  const snap = { codex: { ok: true, at: NOW, windows: [{ label: '5小时', usedPercent: 90, resetAt: NOW / 1000 + 6 * 3600 }] } };
+  const excl = ['cursor', 'zcode', 'dsh', 'claude'];
+  const a = routeHost({ td: empty, text: '后台线程修复', exclude: excl, quota: { snapshots: snap }, now: NOW });
+  // 预先灌入 2 小时涨 50% 的历史，runway ≈ 0.4h
+  recordSnapshots(burned, { codex: { ok: true, at: NOW - 2 * 3600_000, windows: [{ label: '5小时', usedPercent: 40, resetAt: NOW / 1000 + 8 * 3600 }] } }, NOW - 2 * 3600_000);
+  recordSnapshots(burned, { codex: { ok: true, at: NOW, windows: [{ label: '5小时', usedPercent: 90, resetAt: NOW / 1000 + 6 * 3600 }] } }, NOW);
+  const b = routeHost({ td: burned, text: '后台线程修复', exclude: excl, quota: { snapshots: snap }, now: NOW });
+  assert.equal(a.host, 'codex');
+  assert.equal(b.host, 'codex');
+  assert.ok(b.ranking[0].burn.runwayHours < 1, `应识别短 runway，实际 ${b.ranking[0].burn.runwayHours}`);
+  assert.ok(b.ranking[0].score < a.ranking[0].score, `短 runway 应降分：${b.ranking[0].score} vs ${a.ranking[0].score}`);
+});
+
+test('routeHost：全部耗尽时错误里带最早重置时间', () => {
+  const td = fs.mkdtempSync(path.join(os.tmpdir(), 'team-retry-'));
+  fs.writeFileSync(path.join(td, 'hosts.json'), JSON.stringify({
+    hosts: Object.fromEntries(Object.entries(DEFAULT_HOSTS.hosts).map(([k, h]) => [k, { ...h, manualQuota: [] }])),
+  }), 'utf8');
+  const dead = Object.fromEntries(Object.keys(healthySnapshots()).map((k) => [k, {
+    ok: true, at: NOW, windows: [{ label: '窗口', usedPercent: 100, resetAt: NOW / 1000 + 3600 }],
+  }]));
+  let err;
+  try {
+    routeHost({ td, text: 'x', quota: { snapshots: dead }, now: NOW });
+  } catch (e) { err = e; }
+  assert.ok(err);
+  assert.equal(err.code, 'NO_HOST');
+  assert.equal(err.retryInMin, 60);
+  assert.match(err.message, /恢复/);
+});
+
+test('launchWorker：模型档填入 headless 模板，空 effort 不留下空参数', () => {
+  const td = fs.mkdtempSync(path.join(os.tmpdir(), 'team-launch-'));
+  fs.mkdirSync(td, { recursive: true });
+  const base = {
+    host: 'codex', ticketId: 'T-900', workerId: 'w-model', promptFile: path.join(td, 'p.md'), td, teamCli: cli, dryRun: true,
+  };
+  const full = launchWorker({ ...base, hostCfg: { headless: ['codex', 'exec', '-m', '{model}', '-c', 'model_reasoning_effort="{effort}"', '-'] }, model: { id: 'gpt-6.1-terra', effort: 'low', tier: 'light' } });
+  assert.ok(full.command.join(' ').includes('-m gpt-6.1-terra'));
+  assert.ok(full.command.join(' ').includes('model_reasoning_effort="low"'));
+  const noEffort = launchWorker({ ...base, hostCfg: { headless: ['codex', 'exec', '-m', '{model}', '-c', 'model_reasoning_effort="{effort}"', '-'] }, model: { id: 'deepseek-chat', effort: '', tier: 'standard' } });
+  assert.ok(!noEffort.command.includes('model_reasoning_effort=""'), '空 effort 应被清理');
+  assert.ok(noEffort.command.join(' ').includes('-m deepseek-chat'));
 });

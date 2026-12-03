@@ -325,6 +325,7 @@ export function dispatchModules(repo, td, opts = {}) {
       session: mod.title,
       host: opts.host || 'generic',
       parent: 'pm',
+      tier: opts.tier,
       dryRun: !!opts.dryRun,
       spawn: opts.spawn !== false,
       load,

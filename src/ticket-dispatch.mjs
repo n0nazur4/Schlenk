@@ -6,7 +6,7 @@
  * window — we always materialize PROMPT + write handoff, and return an explicit
  * "请新开 Worker 会话粘贴" next step when spawn is unavailable.
  */
-import { routeHost, loadHosts } from './host-router.mjs';
+import { routeHost, loadHosts, inferTier, selectModel } from './host-router.mjs';
 import { launchWorker } from './host-launch.mjs';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
@@ -127,21 +127,29 @@ export function dispatchTicket(repo, td, opts = {}) {
 
   const sessionLabel = (opts.session || title).trim();
   const workerId = sanitizeId(opts.worker || `w-${sessionLabel}`);
+  const paths = Array.isArray(opts.paths) ? opts.paths.filter(Boolean) : [];
   let host = String(opts.host || 'generic').toLowerCase();
-  // 能力与成本感知：--host auto 按 能力 > 额度 > 单价 选宿主（见 host-router.mjs）
+  // 能力与成本感知：--host auto 按 能力/额度/重置时间/消耗速度/harness 选宿主（见 host-router.mjs）
   let routing = null;
   if (host === 'auto') {
     routing = routeHost({
       td,
       text: `${title} ${opts.goal || ''}`,
+      paths,
       exclude: opts.exclude || [],
       load: opts.load || {},
       quota: opts.quota,
+      tier: opts.tier,
     });
     host = routing.host;
   }
+  // 非 auto 也按任务难度选模型档（codex 有 models 数组时生效）
+  const tierInfo = routing?.tierInfo
+    || (opts.tier ? { tier: opts.tier, reason: '显式指定', signals: [] } : inferTier({ text: `${title} ${opts.goal || ''}`, paths }));
+  const modelSpec = routing
+    ? { id: routing.model, tier: routing.tier, effort: routing.ranking.find((r) => r.host === host)?.effort || '' }
+    : selectModel(loadHosts(td).hosts[host] || {}, tierInfo.tier);
   const parentId = opts.parent || 'pm';
-  const paths = Array.isArray(opts.paths) ? opts.paths.filter(Boolean) : [];
   const envDry = process.env.TEAM_OPEN_DRY === '1';
   const dryRun = Boolean(opts.dryRun) || envDry;
   const doSpawn = dryRun ? false : opts.spawn !== false;
@@ -259,6 +267,7 @@ export function dispatchTicket(repo, td, opts = {}) {
       codeRepo: opts.codeRepo || repo,
       teamCli,
       dryRun,
+      model: modelSpec,
     });
     {
       const store = loadTickets(td);
@@ -323,6 +332,8 @@ export function dispatchTicket(repo, td, opts = {}) {
     },
     host,
     routing,
+    tier: tierInfo,
+    model: modelSpec,
     headless,
     dryRun,
     spawn: doSpawn && canNativeOpen,

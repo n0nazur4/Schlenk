@@ -1,15 +1,17 @@
 /**
- * 能力与成本感知派工：按「能力匹配 > 额度余量 > 单价」为工单挑选宿主。
+ * 能力与成本感知派工：综合「能力匹配、额度余量、重置时间、消耗速度、harness、单价」挑宿主与模型档。
  *
  * - 宿主档案与价目表：<repo>/.team/hosts.json（首次使用写入默认值，可手改）
  * - 额度来源：AI 桌宠（ai-pet）落盘的渠道快照 state.json（只读，不联网、不碰密钥）。
  *   路径优先级：TEAM_QUOTA_FILE > hosts.json quotaFile > %APPDATA%/AI 桌宠/state.json
- * - 输出：选中的宿主、一行理由与完整排名，供 dispatch-proof 留痕。
+ * - 消耗速度：每次路由把快照采样进 .team/quota-history.json，按最近 6 小时首尾差估 runway。
+ * - 输出：选中的宿主 / 模型档、一行理由与完整排名，供 dispatch-proof 留痕。
  */
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { loadScores, classifyTask, historyFor, historyBoost, DEFAULT_SCORES } from './host-scores.mjs';
+import { loadHistory, recordSnapshots, burnFor } from './quota-history.mjs';
 
 /** 默认宿主档案：tags 是擅长领域关键词，provider 对应 ai-pet 渠道 id。 */
 export const DEFAULT_HOSTS = {
@@ -26,6 +28,13 @@ export const DEFAULT_HOSTS = {
       canOpenWindow: false,
       parallel: 2,
       model: { id: 'gpt-5-codex', inPrice: 1.25, outPrice: 10, currency: 'USD', unit: '1M tokens' },
+      // 同宿主按任务难度选模型档：轻量任务用便宜档，整合/迁移/发布才用强档。
+      models: [
+        { id: 'gpt-6.1-terra', tier: 'light', effort: 'low', priceFactor: 0.5, context: 400000, tags: ['文案', '文档', '清单', '核对', '回归', '测试', '配置', '小改动', 'docs', 'checklist'] },
+        { id: 'gpt-6.2-sol', tier: 'standard', effort: 'medium', priceFactor: 1, context: 400000, tags: ['后端', '重构', '打包', '构建', '性能', 'bug', '修复', 'backend', 'refactor'] },
+        { id: 'gpt-6.2-sol', tier: 'deep', effort: 'high', priceFactor: 1.3, context: 400000, tags: ['架构', '迁移', '整合', '发布', '审查', '多文件', 'architecture', 'migration', 'release'] },
+      ],
+      harness: { canRun: true, canEdit: true, canOpenWindow: false, supportsImages: false, reliability: 0.9 },
     },
     cursor: {
       label: 'Cursor',
@@ -35,6 +44,7 @@ export const DEFAULT_HOSTS = {
       canOpenWindow: true,
       parallel: 2,
       model: { id: 'cursor-auto', inPrice: 0, outPrice: 0, currency: 'USD', unit: '订阅' },
+      harness: { canRun: true, canEdit: true, canOpenWindow: true, supportsImages: true, reliability: 0.8 },
     },
     zcode: {
       label: 'Zcode（智谱 GLM）',
@@ -46,6 +56,7 @@ export const DEFAULT_HOSTS = {
       model: { id: 'glm-5', inPrice: 0, outPrice: 0, currency: 'CNY', unit: 'Coding Plan' },
       // Coding Plan 周积分之外的手工额度（ai-pet 快照看不到）；tokens 用完把它改成 0
       manualQuota: [{ name: '免费体验套餐', tokens: 300000000, free: true }],
+      harness: { canRun: false, canEdit: true, canOpenWindow: false, supportsImages: false, reliability: 0.7 },
     },
     dsh: {
       label: 'DSH（DeepSeek）',
@@ -55,6 +66,7 @@ export const DEFAULT_HOSTS = {
       canOpenWindow: true,
       parallel: 2,
       model: { id: 'deepseek-chat', inPrice: 2, outPrice: 8, currency: 'CNY', unit: '1M tokens' },
+      harness: { canRun: true, canEdit: true, canOpenWindow: true, supportsImages: false, reliability: 0.75 },
     },
     claude: {
       label: 'Claude Code（中转站）',
@@ -64,6 +76,7 @@ export const DEFAULT_HOSTS = {
       canOpenWindow: false,
       parallel: 1,
       model: { id: 'claude-opus', inPrice: 5, outPrice: 25, currency: 'USD', unit: '1M tokens' },
+      harness: { canRun: true, canEdit: true, canOpenWindow: false, supportsImages: true, reliability: 0.85 },
     },
   },
   /** 汇率：把单价折成同一币种比较 */
@@ -124,8 +137,9 @@ export function loadQuotaSnapshots(cfg = {}) {
  *   headroom ∈ [0,1]：剩余比例（余额类按阈值的倍数折算）
  */
 export function quotaState(snap, cfg, now = Date.now()) {
-  if (!snap) return { state: 'unknown', headroom: 0.5, note: '无快照' };
-  if (!snap.ok) return { state: 'unknown', headroom: 0.4, note: `快照失败：${String(snap.error || '').slice(0, 40)}` };
+  const none = { usedPercent: null, resetAt: null, resetInMin: null, windowLabel: null, balance: null, currency: null, stale: false };
+  if (!snap) return { state: 'unknown', headroom: 0.5, note: '无快照', ...none };
+  if (!snap.ok) return { state: 'unknown', headroom: 0.4, note: `快照失败：${String(snap.error || '').slice(0, 40)}`, ...none };
   const ageMin = snap.at ? (now - snap.at) / 60000 : Infinity;
   const stale = snap.stale || ageMin > cfg.staleMinutes;
   const windows = Array.isArray(snap.windows) ? snap.windows : [];
@@ -139,21 +153,32 @@ export function quotaState(snap, cfg, now = Date.now()) {
   }
   if (worst) {
     const headroom = Math.max(0, (100 - worst.used) / 100);
+    const resetInMin = worst.resetMs ? Math.max(0, Math.round((worst.resetMs - now) / 60000)) : null;
+    const meta = {
+      usedPercent: Math.round(worst.used),
+      resetAt: worst.resetMs || null,
+      resetInMin,
+      windowLabel: worst.label,
+      balance: null,
+      currency: null,
+      stale,
+    };
     if (worst.used >= cfg.windowCutoffPercent) {
       const until = worst.resetMs ? new Date(worst.resetMs).toLocaleString('zh-CN', { hour12: false }) : '重置前';
-      return { state: 'exhausted', headroom: 0, note: `${worst.label}已用 ${Math.round(worst.used)}%，${until}恢复` };
+      return { state: 'exhausted', headroom: 0, note: `${worst.label}已用 ${Math.round(worst.used)}%，${until}恢复`, ...meta };
     }
-    return { state: stale ? 'unknown' : worst.used >= 80 ? 'low' : 'ok', headroom, note: `${worst.label}已用 ${Math.round(worst.used)}%${stale ? '（快照陈旧）' : ''}` };
+    return { state: stale ? 'unknown' : worst.used >= 80 ? 'low' : 'ok', headroom, note: `${worst.label}已用 ${Math.round(worst.used)}%${stale ? '（快照陈旧）' : ''}`, ...meta };
   }
   const bal = Number(snap.balance);
   if (Number.isFinite(bal)) {
     const cny = bal * (cfg.fx[snap.currency] || 1);
     const headroom = Math.min(1, cny / (cfg.lowBalanceCny * 10));
     const note = `余额 ${bal.toFixed(2)} ${snap.currency || ''}`.trim() + (stale ? '（快照陈旧）' : '');
-    if (cny < cfg.lowBalanceCny) return { state: 'exhausted', headroom: 0, note: `${note}，低于阈值` };
-    return { state: stale ? 'unknown' : cny < cfg.lowBalanceCny * 3 ? 'low' : 'ok', headroom, note };
+    const meta = { usedPercent: null, resetAt: null, resetInMin: null, windowLabel: null, balance: bal, currency: snap.currency || null, stale };
+    if (cny < cfg.lowBalanceCny) return { state: 'exhausted', headroom: 0, note: `${note}，低于阈值`, ...meta };
+    return { state: stale ? 'unknown' : cny < cfg.lowBalanceCny * 3 ? 'low' : 'ok', headroom, note, ...meta };
   }
-  return { state: stale ? 'unknown' : 'ok', headroom: 0.6, note: '有效（无余额字段）' };
+  return { state: stale ? 'unknown' : 'ok', headroom: 0.6, note: '有效（无余额字段）', ...none, stale };
 }
 
 /**
@@ -200,14 +225,91 @@ export function capabilityScore(host, text) {
   return { hits, matched };
 }
 
+/** 任务难度档：显式指定优先；否则按关键词与写集大小推断。 */
+export function inferTier({ text = '', paths = [], category } = {}) {
+  const t = String(text || '').toLowerCase();
+  const pathCount = Array.isArray(paths) ? paths.length : 0;
+  const deepWords = ['架构', '迁移', '重构', '整合', '跨模块', '发布', '交付', '全套回归', '安全', '性能', '审查', '审计', 'architecture', 'migration', 'refactor', 'release'];
+  const lightWords = ['文案', '文档', '清单', '核对', '格式', '拼写', '小改动', '说明', '注释', 'docs', 'checklist', 'copy'];
+  const deepHits = deepWords.filter((k) => t.includes(k));
+  const lightHits = lightWords.filter((k) => t.includes(k));
+  if (/版本整合|发布说明|升级组合|全套回归/.test(t) || deepHits.length >= 2 || (deepHits.length >= 1 && pathCount >= 6)) {
+    return { tier: 'deep', reason: `深任务信号[${deepHits.join('、') || '版本整合'}]，写集 ${pathCount} 个文件`, signals: deepHits };
+  }
+  if (lightHits.length && !deepHits.length && pathCount <= 3) {
+    return { tier: 'light', reason: `轻任务信号[${lightHits.join('、')}]，写集 ${pathCount} 个文件`, signals: lightHits };
+  }
+  if (category?.id === 'docs' && pathCount <= 5) {
+    return { tier: 'light', reason: `文档类任务，写集 ${pathCount} 个文件`, signals: ['docs'] };
+  }
+  return { tier: 'standard', reason: `常规任务（写集 ${pathCount} 个文件）`, signals: [] };
+}
+
+/** 任务对 harness 的硬需求：能否跑命令 / 开界面 / 看图 / 上下文规模。 */
+export function taskNeeds({ text = '', category } = {}) {
+  const t = String(text || '').toLowerCase();
+  return {
+    ui: category?.id === 'ui' || /界面|交互|视觉|截图|动画|布局|样式|面板|向导/.test(t),
+    commands: /测试|回归|构建|打包|运行|验证|自检|test|build|run|verify/.test(t),
+    images: /截图|录屏|视觉|图像|screenshot|visual/.test(t),
+    contextK: Math.min(400, 60 + Math.ceil(String(text || '').length / 120)),
+  };
+}
+
+/** 选模型档：同宿主若有 models 数组，按难度取最近档；否则用宿主默认模型。 */
+export function selectModel(host, tier) {
+  const models = Array.isArray(host.models) ? host.models.filter((m) => m && m.id) : [];
+  if (!models.length) {
+    return { id: host.model?.id || '', tier: tier || 'standard', effort: '', priceFactor: 1, context: host.context || 0, source: 'host' };
+  }
+  const order = tier === 'light' ? ['light', 'standard', 'deep']
+    : tier === 'deep' ? ['deep', 'standard', 'light']
+      : ['standard', 'deep', 'light'];
+  const pick = order.map((x) => models.find((m) => m.tier === x)).find(Boolean) || models[0];
+  return {
+    id: pick.id,
+    tier: pick.tier || tier || 'standard',
+    effort: pick.effort || '',
+    priceFactor: Number(pick.priceFactor) || 1,
+    context: Number(pick.context) || host.context || 0,
+    tags: pick.tags || [],
+    source: 'model',
+  };
+}
+
+/** harness 适配分：上下文是否够、能否跑命令、能否开界面/看图。 */
+export function harnessFit(host, needs, model) {
+  const h = host.harness || {};
+  const context = Number(model?.context) || Number(h.context) || Number(host.context) || 100000;
+  const canRun = h.canRun !== false;
+  const canOpenWindow = h.canOpenWindow ?? Boolean(host.canOpenWindow);
+  const supportsImages = h.supportsImages !== false;
+  let score = 0;
+  const notes = [];
+  const needCtx = (needs.contextK || 0) * 1000;
+  if (needCtx && context >= needCtx) { score += 2; notes.push(`上下文 ${Math.round(context / 1000)}k`); }
+  else if (needCtx) { score -= 3; notes.push(`上下文 ${Math.round(context / 1000)}k 偏小`); }
+  if (needs.commands) {
+    if (canRun) { score += 2; notes.push('能跑命令'); }
+    else { score -= 4; notes.push('不能跑命令'); }
+  }
+  if (needs.ui) {
+    if (canOpenWindow) { score += 2; notes.push('能开界面'); }
+    else { score -= 1; notes.push('不能开界面'); }
+  }
+  if (needs.images && !supportsImages) score -= 1;
+  if (h.reliability != null) score += (Number(h.reliability) - 0.75) * 4;
+  return { score: Math.round(score * 10) / 10, notes, context, canRun, canOpenWindow };
+}
+
 /** 估算工单成本（CNY）：按目标文字长度粗估输入输出 token。 */
-export function estimateCostCny(host, text, cfg) {
+export function estimateCostCny(host, text, cfg, priceFactor = 1) {
   const m = host.model || {};
   const len = String(text || '').length;
   const inTok = 60000 + len * 400;                         // 读仓 + 上下文
   const outTok = 8000 + len * 60;                          // 改动与回写
   const fx = cfg.fx[m.currency] || 1;
-  return ((inTok * (m.inPrice || 0) + outTok * (m.outPrice || 0)) / 1e6) * fx;
+  return ((inTok * (m.inPrice || 0) + outTok * (m.outPrice || 0)) / 1e6) * fx * priceFactor;
 }
 
 /**
@@ -219,33 +321,70 @@ export function estimateCostCny(host, text, cfg) {
  * @param {Record<string,number>} [p.load] 本批已分配到各宿主的工单数（并行打散）
  * @param {{snapshots:object}} [p.quota] 预读的额度快照（测试注入）
  */
-export function routeHost({ td, text, exclude = [], load = {}, quota, now = Date.now() }) {
+export function routeHost({ td, text, paths = [], exclude = [], load = {}, quota, tier, now = Date.now() }) {
   const cfg = loadHosts(td);
   const q = quota || loadQuotaSnapshots(cfg);
+  // 每次路由采样一次，供消耗速度/runway 估计；测试注入的快照也会进入临时目录。
+  const histStore = recordSnapshots(td, q.snapshots, now);
   // 历史成绩：标题/目标归类后按「宿主 × 类别」平滑打分，样本少时影响小
   const scores = loadScores(td);
   const category = classifyTask(text);
+  const tierInfo = tier
+    ? { tier, reason: '显式指定', signals: [] }
+    : inferTier({ text, paths, category });
+  const needs = taskNeeds({ text, category });
   const prior = scores.prior || DEFAULT_SCORES.prior;
   const ranking = [];
   for (const [id, host] of Object.entries(cfg.hosts)) {
     if (exclude.includes(id)) continue;
+    const model = selectModel(host, tierInfo.tier);
     const cap = capabilityScore(host, text);
+    const modelCap = capabilityScore({ tags: model.tags || [] }, text);
     const quotaInfo = hostQuota(host, q.snapshots, cfg, now);
-    const cost = quotaInfo.free ? 0 : estimateCostCny(host, text, cfg);
+    const burn = quotaInfo.source ? burnFor(histStore, quotaInfo.source, now) : null;
+    const harness = harnessFit(host, needs, model);
+    const cost = quotaInfo.free ? 0 : estimateCostCny(host, text, cfg, model.priceFactor);
     // 并发打满（本批已派数 ≥ parallel）后大幅降分：先分散给别的宿主，全满才回落
     const used = load[id] || 0;
     const cap0 = Math.max(1, host.parallel || 1);
     const busy = used >= cap0 ? 100 : used / cap0;
     const hist = historyFor(scores, id, category.id);
     const histBonus = historyBoost(hist, prior);
+
+    // 重置时间：低余量但很快重置的宿主略加分；没有重置信息则中性。
+    const resetInH = quotaInfo.resetInMin != null ? quotaInfo.resetInMin / 60 : null;
+    let resetScore = 0;
+    if (quotaInfo.state !== 'exhausted' && resetInH != null) {
+      resetScore = quotaInfo.headroom < 0.25
+        ? Math.max(-2, Math.min(3, 3 - resetInH / 6))
+        : 0.5;
+    }
+    // 消耗速度：runway 撑不到一轮就重罚，充足则小幅加分。
+    let runwayScore = 0;
+    if (burn && burn.runwayHours != null) {
+      if (burn.runwayHours === Infinity || burn.runwayHours >= 8) runwayScore = 2;
+      else if (burn.runwayHours >= 3) runwayScore = 1;
+      else runwayScore = -4;
+    }
+
     const score =
       cap.hits * 10 +
-      quotaInfo.headroom * 6 +
-      (quotaInfo.state === 'low' ? -4 : 0) +
-      (quotaInfo.state === 'unknown' ? -1 : 0) -
+      modelCap.hits * 4 +
+      quotaInfo.headroom * 8 +
+      resetScore +
+      runwayScore +
+      harness.score -
       Math.min(cost, 20) * 0.3 -
       busy * 8 +
       histBonus;
+    const signals = [
+      cap.hits ? `能力[${cap.matched.join('、')}]` : '能力[通用]',
+      modelCap.hits ? `模型档[${modelCap.matched.join('、')}]` : '',
+      `额度[${quotaInfo.note}]`,
+      resetInH != null ? `重置[${Math.round(resetInH * 60)} 分钟]` : '',
+      burn?.runwayHours != null ? `可撑[${burn.runwayHours === Infinity ? '∞' : burn.runwayHours + 'h'}]` : '',
+      ...harness.notes,
+    ].filter(Boolean);
     ranking.push({
       host: id,
       label: host.label,
@@ -254,7 +393,13 @@ export function routeHost({ td, text, exclude = [], load = {}, quota, now = Date
       matched: cap.matched,
       quota: quotaInfo,
       costCny: Math.round(cost * 100) / 100,
-      model: host.model?.id || '',
+      model: model.id,
+      modelTier: model.tier,
+      effort: model.effort,
+      burn,
+      harness: { score: harness.score, notes: harness.notes },
+      reset: { resetAt: quotaInfo.resetAt || null, resetInMin: quotaInfo.resetInMin ?? null },
+      signals,
       history: {
         category: category.id,
         label: category.label,
@@ -268,16 +413,39 @@ export function routeHost({ td, text, exclude = [], load = {}, quota, now = Date
   ranking.sort((a, b) => (b.eligible - a.eligible) || (b.score - a.score));
   const pick = ranking.find((r) => r.eligible);
   if (!pick) {
-    const err = new Error('没有额度可用的宿主：' + ranking.map((r) => `${r.host}(${r.quota.note})`).join('；'));
+    const resets = ranking
+      .filter((r) => !r.eligible && r.quota.resetAt)
+      .map((r) => Number(r.quota.resetAt));
+    const retryAt = resets.length ? Math.min(...resets) : null;
+    const retryInMin = retryAt ? Math.max(0, Math.round((retryAt - now) / 60000)) : null;
+    const when = retryAt ? `；最早 ${new Date(retryAt).toLocaleString('zh-CN', { hour12: false })}（约 ${retryInMin} 分钟后）恢复` : '';
+    const err = new Error('没有额度可用的宿主：' + ranking.map((r) => `${r.host}(${r.quota.note})`).join('；') + when);
     err.code = 'NO_HOST';
+    err.retryAt = retryAt;
+    err.retryInMin = retryInMin;
+    err.ranking = ranking;
     throw err;
   }
   const skipped = ranking.filter((r) => !r.eligible).map((r) => `${r.host}：${r.quota.note}`);
   const histLine = pick.history.n
     ? `，历史 ${pick.history.label} 类 ${pick.history.good}/${pick.history.n} 次达标`
     : '';
+  const burnLine = pick.burn?.runwayHours != null
+    ? `，按近 ${pick.burn.spanMin} 分钟速度可撑 ${pick.burn.runwayHours === Infinity ? '∞' : pick.burn.runwayHours + 'h'}`
+    : '';
   const reason =
-    `选 ${pick.label}：擅长[${pick.matched.join('、') || '通用'}]${histLine}，${pick.quota.note}，预估 ¥${pick.costCny}` +
+    `选 ${pick.label}/${pick.model}（${pick.modelTier} 档，${tierInfo.reason}）：擅长[${pick.matched.join('、') || '通用'}]${histLine}，${pick.quota.note}${burnLine}，预估 ¥${pick.costCny}` +
     (skipped.length ? `；跳过 ${skipped.join('，')}` : '');
-  return { host: pick.host, reason, ranking, quotaFile: q.file, category };
+  return {
+    host: pick.host,
+    model: pick.model,
+    tier: pick.modelTier,
+    reason,
+    ranking,
+    quotaFile: q.file,
+    category,
+    tierInfo,
+    needs,
+    retryAt: null,
+  };
 }
