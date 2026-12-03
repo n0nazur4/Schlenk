@@ -397,8 +397,11 @@ export function relaunchTicket(repo, td, { ticketId, dryRun = false } = {}) {
   const workerId = t.assignment.workerId;
   const promptFile = path.join(td, 'dsh-open', `${workerId}.md`);
   const teamCli = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'team.mjs');
+  const hostCfg = loadHosts(td).hosts[host] || {};
+  const tierInfo = inferTier({ text: `${t.title} ${t.goal || ''}`, paths: [] });
+  const model = selectModel(hostCfg, t.assignment.tier || tierInfo.tier);
   const res = launchWorker({
-    host, hostCfg: loadHosts(td).hosts[host] || {}, ticketId, workerId, promptFile, td,
+    host, hostCfg, model, ticketId, workerId, promptFile, td,
     codeRepo: t.launch?.codeRepo || repo, teamCli, dryRun, links: loadHosts(td).worktreeLinks || [],
   });
   reportTicket(td, { ticketId, kind: 'note', summary: `relaunch ${host} in ${res.cwd || '?'}`.slice(0, 200) });
