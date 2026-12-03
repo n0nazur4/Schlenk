@@ -250,7 +250,7 @@ export function inferTier({ text = '', paths = [], category } = {}) {
   if (/版本整合|发布说明|升级组合|全套回归/.test(t) || deepHits.length >= 2 || (deepHits.length >= 1 && pathCount >= 6)) {
     return { tier: 'deep', reason: `深任务信号[${deepHits.join('、') || '版本整合'}]，写集 ${pathCount} 个文件`, signals: deepHits };
   }
-  if (lightHits.length && !deepHits.length && pathCount <= 3) {
+  if (lightHits.length && !deepHits.length && pathCount <= 3 && category?.id !== 'ui') {
     return { tier: 'light', reason: `轻任务信号[${lightHits.join('、')}]，写集 ${pathCount} 个文件`, signals: lightHits };
   }
   if (category?.id === 'docs' && pathCount <= 5) {

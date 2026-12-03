@@ -229,6 +229,8 @@ test('inferTier/selectModel：轻任务走轻量档，版本整合走强档', ()
   assert.equal(light.tier, 'light');
   const deep = inferTier({ text: '版本整合与发布说明', paths: [] });
   assert.equal(deep.tier, 'deep');
+  const ui = inferTier({ text: '界面交互优化与视觉核对', paths: ['src/renderer/panel.js'], category: { id: 'ui' } });
+  assert.equal(ui.tier, 'standard', 'UI 任务虽有“核对”也不降到轻量档');
   assert.equal(selectModel(DEFAULT_HOSTS.hosts.codex, 'light').id, 'gpt-6.1-terra');
   assert.equal(selectModel(DEFAULT_HOSTS.hosts.codex, 'light').effort, 'low');
   assert.equal(selectModel(DEFAULT_HOSTS.hosts.codex, 'deep').id, 'gpt-6.2-sol');
