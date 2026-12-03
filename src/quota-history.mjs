@@ -37,7 +37,8 @@ function worstWindow(snap) {
   for (const w of Array.isArray(snap.windows) ? snap.windows : []) {
     const used = Number(w.usedPercent ?? w.percent);
     if (!Number.isFinite(used)) continue;
-    const resetMs = w.resetAt ? Number(w.resetAt) * (Number(w.resetAt) < 1e12 ? 1000 : 1) : null;
+    const resetRaw = w.resetAt ?? w.resetsAt ?? w.reset_at ?? w.resetAtMs ?? null;
+    const resetMs = resetRaw ? Number(resetRaw) * (Number(resetRaw) < 1e12 ? 1000 : 1) : null;
     if (!worst || used > worst.usedPercent) worst = { usedPercent: used, resetAt: resetMs, label: w.label || w.name || '窗口' };
   }
   return worst;
@@ -120,5 +121,6 @@ export function burnFor(store, source, now = Date.now()) {
     samples: samples.length,
     spanMin: Math.round(spanMs / 60000),
     trend,
+    source: 'history',
   };
 }

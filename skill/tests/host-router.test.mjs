@@ -187,6 +187,30 @@ test('quotaState：返回已用比例与重置剩余分钟', () => {
   assert.equal(bal.currency, 'CNY');
 });
 
+test('quotaState：识别 ai-pet 的 resetsAt（复数、秒）', () => {
+  const s = quotaState({ ok: true, at: NOW, windows: [{ label: '5小时', usedPercent: 100, resetsAt: NOW / 1000 + 3 * 3600 }] }, cfg, NOW);
+  assert.equal(s.state, 'exhausted');
+  assert.equal(s.resetInMin, 180);
+  assert.ok(s.resetAt > NOW);
+});
+
+test('hostQuota：手工额度兜底时，重置时间从其它来源补上', () => {
+  const q = hostQuota(cfg.hosts.zcode, { zhipu: { ok: true, at: NOW, windows: [{ label: '每周积分', usedPercent: 100, resetsAt: NOW / 1000 + 3600 }] } }, cfg, NOW);
+  assert.equal(q.state, 'ok');
+  assert.ok(q.resetAt > NOW, '应从 zhipu 来源补 resetAt');
+  assert.equal(q.resetInMin, 60);
+});
+
+test('routeHost：没有历史时用 todayUsage 估余额 runway', () => {
+  const td = fs.mkdtempSync(path.join(os.tmpdir(), 'team-today-'));
+  const snaps = { deepseek: { ok: true, at: NOW, balance: 100, currency: 'CNY', todayUsage: 50 } };
+  const r = routeHost({ td, text: '配置核对', exclude: ['codex', 'cursor', 'zcode', 'claude'], quota: { snapshots: snaps }, now: NOW });
+  assert.equal(r.host, 'dsh');
+  const burn = r.ranking[0].burn;
+  assert.equal(burn.source, 'todayUsage');
+  assert.ok(burn.runwayHours > 40 && burn.runwayHours < 60, `100/50 天≈48h，实际 ${burn.runwayHours}`);
+});
+
 test('quota-history：按快照首尾差算余额消耗速度与 runway', () => {
   const td = fs.mkdtempSync(path.join(os.tmpdir(), 'team-burn-'));
   recordSnapshots(td, { deepseek: { ok: true, at: NOW, balance: 100, currency: 'CNY' } }, NOW);

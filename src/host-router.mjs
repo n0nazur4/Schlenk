@@ -108,10 +108,15 @@ export function loadHosts(td) {
     return structuredClone(DEFAULT_HOSTS);
   }
   const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+  // 逐宿主合并：老 hosts.json 只有 model/headless 时，仍继承默认的 models/harness。
+  const hosts = {};
+  for (const id of new Set([...Object.keys(DEFAULT_HOSTS.hosts), ...Object.keys(data.hosts || {})])) {
+    hosts[id] = { ...structuredClone(DEFAULT_HOSTS.hosts[id] || {}), ...((data.hosts || {})[id] || {}) };
+  }
   return {
     ...structuredClone(DEFAULT_HOSTS),
     ...data,
-    hosts: { ...structuredClone(DEFAULT_HOSTS.hosts), ...(data.hosts || {}) },
+    hosts,
   };
 }
 
@@ -147,7 +152,9 @@ export function quotaState(snap, cfg, now = Date.now()) {
   for (const w of windows) {
     const used = Number(w.usedPercent ?? w.percent);
     if (!Number.isFinite(used)) continue;
-    const resetMs = w.resetAt ? Number(w.resetAt) * (Number(w.resetAt) < 1e12 ? 1000 : 1) : null;
+    // ai-pet 快照用 resetsAt（复数、秒），也兼容 resetAt / reset_at。
+    const resetRaw = w.resetAt ?? w.resetsAt ?? w.reset_at ?? w.resetAtMs ?? null;
+    const resetMs = resetRaw ? Number(resetRaw) * (Number(resetRaw) < 1e12 ? 1000 : 1) : null;
     if (resetMs && resetMs < now) continue;               // 已过重置时间的窗口不算
     if (!worst || used > worst.used) worst = { used, label: w.label || w.name || '窗口', resetMs };
   }
@@ -207,8 +214,15 @@ export function hostQuota(host, snapshots, cfg, now = Date.now()) {
   sources.sort((a, b) => (rank[b.state] - rank[a.state]) || (b.free - a.free) || (b.headroom - a.headroom));
   const best = sources[0];
   const others = sources.slice(1).filter((x) => x.state === 'exhausted').map((x) => x.note);
+  // 最好的来源可能是没有重置信息的手工额度；从其它来源补最早的重置时间。
+  const resets = sources.map((s) => s.resetAt).filter(Boolean);
+  const earliestReset = resets.length ? Math.min(...resets) : null;
+  const resetAt = best.resetAt || earliestReset;
+  const resetInMin = resetAt ? Math.max(0, Math.round((resetAt - now) / 60000)) : null;
   return {
     ...best,
+    resetAt,
+    resetInMin,
     note: best.note + (others.length ? `（另：${others.join('；')}）` : ''),
     all: sources,
   };
@@ -341,7 +355,22 @@ export function routeHost({ td, text, paths = [], exclude = [], load = {}, quota
     const cap = capabilityScore(host, text);
     const modelCap = capabilityScore({ tags: model.tags || [] }, text);
     const quotaInfo = hostQuota(host, q.snapshots, cfg, now);
-    const burn = quotaInfo.source ? burnFor(histStore, quotaInfo.source, now) : null;
+    let burn = quotaInfo.source ? burnFor(histStore, quotaInfo.source, now) : null;
+    // 历史样本不足时，用 ai-pet 快照的 todayUsage 估算余额还能撑几天（保守按今日消耗延续）。
+    if (!burn && quotaInfo.balance != null && quotaInfo.source) {
+      const today = Number(q.snapshots[quotaInfo.source]?.todayUsage);
+      if (Number.isFinite(today) && today > 0) {
+        burn = {
+          usedPerHour: null,
+          balanceDropPerHour: Math.round((today / 24) * 100) / 100,
+          runwayHours: Math.round((Number(quotaInfo.balance) / today) * 24 * 10) / 10,
+          samples: 1,
+          spanMin: 0,
+          trend: 'rising',
+          source: 'todayUsage',
+        };
+      }
+    }
     const harness = harnessFit(host, needs, model);
     const cost = quotaInfo.free ? 0 : estimateCostCny(host, text, cfg, model.priceFactor);
     // 并发打满（本批已派数 ≥ parallel）后大幅降分：先分散给别的宿主，全满才回落
