@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { bindModuleBranch } from './git-maint.mjs';
 import { dispatchTicket } from './ticket-dispatch.mjs';
 import {
@@ -59,6 +60,27 @@ function bad(message) {
 
 function routerEnvelope(extra) {
   return { ok: true, role: 'router', routerMustNotImplement: true, ...extra };
+}
+
+function codexManagerTarget(sessionId) {
+  if (typeof sessionId !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(sessionId)) return null;
+  return { host: 'codex', sessionId: sessionId.toLowerCase() };
+}
+
+function managerRoutingTarget(value) {
+  return value?.host === 'codex' ? codexManagerTarget(value.sessionId) : null;
+}
+
+export function registerAcceptanceManager(td, { ticketId, sessionId = process.env.CODEX_THREAD_ID } = {}) {
+  if (!ticketId || !loadTickets(td).tickets.some((ticket) => ticket.id === ticketId)) {
+    bad(`没有工单 ${ticketId || '（请提供 --ticket）'}`);
+  }
+  const managerTarget = codexManagerTarget(sessionId);
+  if (!managerTarget) bad('请在管理员 Codex 会话执行，或用 --session 提供其会话 UUID');
+  const data = loadModules(td);
+  data.acceptanceManagers = { ...data.acceptanceManagers, [ticketId]: managerTarget };
+  saveModules(td, data);
+  return routerEnvelope({ action: 'decide.manager', ticketId, managerTarget });
 }
 
 function writeCharterMd(td, charter) {
@@ -306,6 +328,7 @@ export function dispatchModules(repo, td, opts = {}) {
   if (!live.length) bad('没有可派的模块');
   const ordered = topo(data.modules).filter((m) => !m.canceled);
   const dispatched = [];
+  const managerTarget = opts.dryRun ? null : codexManagerTarget(opts.managerSessionId);
   const load = {};                       // --host auto：本批各宿主已分配数，并行打散
   for (const mod of ordered) {
     const bound = bindModuleBranch(repo, mod);
@@ -335,6 +358,9 @@ export function dispatchModules(repo, td, opts = {}) {
     });
     load[proof.host] = (load[proof.host] || 0) + 1;
     mod.ticketId = proof.ticket.id;
+    if (managerTarget) {
+      data.acceptanceManagers = { ...data.acceptanceManagers, [mod.ticketId]: managerTarget };
+    }
     mod.workerId = proof.worker.id;
     mod.sessionLabel = proof.worker.sessionLabel;
     dispatched.push({
@@ -659,6 +685,7 @@ export function decideAccept(repo, td, opts = {}) {
     saveGaps(td, gaps);
     const conclusion = assertOneLine(opts.conclusion || clipOneLine(`未达预期：${gapLine}`), 'conclusion');
     const scoring = scoreAccept(td, mod, ticket, opts, 'gap');
+    const managerTarget = codexManagerTarget(opts.managerSessionId);
     const item = decisionShell(td, {
       type: 'accept',
       moduleId: mod.id,
@@ -668,6 +695,7 @@ export function decideAccept(repo, td, opts = {}) {
       gap: gapLine,
       deliverable,
       escalated: true,
+      ...(managerTarget ? { managerTarget } : {}),
       scoring: scoringSummary(scoring),
     });
     gap.decisionId = item.id;
@@ -871,6 +899,7 @@ function interruptKey(queue) {
       id: p.id,
       summary: p.summary || '',
       interrupt: p.interrupt || '',
+      ...(p.managerTarget ? { managerTarget: p.managerTarget } : {}),
     }));
   rows.sort((a, b) => String(a.id).localeCompare(String(b.id)) || String(a.kind).localeCompare(String(b.kind)));
   return JSON.stringify(rows);
@@ -893,13 +922,29 @@ function writeSponsorFile(repo, td, kind, body, seq) {
     const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
     const cache = path.join(home, '.handoff', 'cache');
     fs.mkdirSync(cache, { recursive: true });
-    handoffFile = path.join(cache, `HANDOFF-${localName}`);
+    const repoKey = createHash('sha256').update(path.resolve(repo)).digest('hex').slice(0, 16);
+    handoffFile = path.join(cache, `HANDOFF-SPONSOR-${repoKey}-${kind}-${seq}.md`);
     fs.writeFileSync(handoffFile, body, 'utf8');
     const latest = path.join(home, '.handoff', 'latest.txt');
     fs.mkdirSync(path.dirname(latest), { recursive: true });
     fs.appendFileSync(latest, `${handoffFile}\n`, 'utf8');
   }
   return { local, handoffFile };
+}
+
+function sponsorEvents(kind, rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    const key = row.managerTarget?.sessionId || '';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  return [...groups.values()].map((group) => ({
+    kind,
+    lines: group.map((row) => row.line),
+    managerTarget: group[0].managerTarget,
+    ticketId: group.length === 1 ? group[0].ticketId : null,
+  }));
 }
 
 /**
@@ -909,29 +954,59 @@ function writeSponsorFile(repo, td, kind, body, seq) {
 export function syncSponsorHandoff(repo, td, snap) {
   const prev = readCursor(td);
   const events = [];
-  const qk = interruptKey(snap.personQueue);
-  const queueNonEmpty = (snap.personQueue || []).some((p) => p.source !== 'engage');
-  if (queueNonEmpty && (!prev || qk !== prev.interruptKey)) {
-    const lines = (snap.personQueue || [])
-      .filter((p) => p.source !== 'engage')
-      .slice(0, 8)
-      .map((p) => `- ${p.interrupt || p.kind}: ${clipOneLine(p.summary || p.question || p.id)}`);
-    events.push({ kind: 'sponsor-gate', lines });
+  const managers = loadModules(td).acceptanceManagers || {};
+  let gateQueue = (snap.personQueue || []).filter((p) => p.source !== 'engage');
+  if (gateQueue.some((p) => p.interrupt === 'accept-gap')) {
+    const decisions = new Map((loadDecisions(td).items || []).map((item) => [item.id, item]));
+    gateQueue = gateQueue.map((p) => {
+      if (p.interrupt !== 'accept-gap') return p;
+      const decision = decisions.get(p.id);
+      if (decision?.type !== 'accept' || decision.verdict !== 'gap') return p;
+      const ticketId = decision.ticketId;
+      const managerTarget = managerRoutingTarget(decision.managerTarget) || managerRoutingTarget(managers[ticketId]);
+      return { ...p, managerTarget };
+    });
+  }
+  const qk = interruptKey(gateQueue);
+  if (gateQueue.length && (!prev || qk !== prev.interruptKey)) {
+    events.push(...sponsorEvents('sponsor-gate', gateQueue.slice(0, 8).map((p) => ({
+      line: `- ${p.interrupt || p.kind}: ${clipOneLine(p.summary || p.question || p.id)}`,
+      managerTarget: p.managerTarget,
+      ticketId: p.interrupt === 'accept-gap' && /^T-\d+$/.test(p.ticketId || '') ? p.ticketId : null,
+    }))));
   }
   const seen = prev?.moduleStatus || {};
+  const reviewTargets = {};
   const ready = [];
   for (const m of snap.modules || []) {
     const before = Object.prototype.hasOwnProperty.call(seen, m.id) ? seen[m.id] : null;
-    if ((m.status === 'for-review' || m.status === 'done') && before !== m.status) {
-      ready.push(m);
+    const inReview = m.status === 'for-review';
+    const managerTarget = inReview ? managerRoutingTarget(managers[m.ticketId]) : null;
+    if (managerTarget) reviewTargets[m.id] = managerTarget.sessionId;
+    const changedTarget = managerTarget && prev?.reviewTargets?.[m.id] !== managerTarget.sessionId;
+    if ((inReview || m.status === 'done') && (before !== m.status || changedTarget)) {
+      ready.push({
+        line: `- ${m.id} ${m.status} ${clipOneLine(m.deliverable || m.title)}`,
+        managerTarget,
+        ticketId: inReview ? m.ticketId : null,
+      });
     }
   }
-  if (ready.length) {
-    events.push({
-      kind: 'deliverable-ready',
-      lines: ready.map((m) => `- ${m.id} ${m.status} ${clipOneLine(m.deliverable || m.title)}`),
-    });
+  const moduleTickets = new Set((snap.modules || []).map((m) => m.ticketId));
+  for (const row of snap.writebacks || []) {
+    if (row.stage !== 'for-review' || moduleTickets.has(row.ticketId)) continue;
+    const managerTarget = managerRoutingTarget(managers[row.ticketId]);
+    if (!managerTarget) continue;
+    reviewTargets[row.ticketId] = managerTarget.sessionId;
+    if (prev?.reviewTargets?.[row.ticketId] !== managerTarget.sessionId) {
+      ready.push({
+        line: `- ${row.ticketId} for-review ${clipOneLine(row.deliverable || row.conclusion)}`,
+        managerTarget,
+        ticketId: row.ticketId,
+      });
+    }
   }
+  events.push(...sponsorEvents('deliverable-ready', ready));
   const returned = [];
   const prevRet = prev?.returnedAt || {};
   for (const e of snap.engagements || []) {
@@ -947,6 +1022,7 @@ export function syncSponsorHandoff(repo, td, snap) {
   const nextCursor = {
     interruptKey: qk,
     moduleStatus: Object.fromEntries((snap.modules || []).map((m) => [m.id, m.status])),
+    reviewTargets,
     returnedAt: Object.fromEntries((snap.engagements || []).filter((e) => e.returnedAt).map((e) => [e.id, e.returnedAt])),
     seq: prev?.seq || 0,
   };
@@ -954,6 +1030,8 @@ export function syncSponsorHandoff(repo, td, snap) {
   for (const ev of events) {
     nextCursor.seq += 1;
     const meta = { host: 'sponsor', kind: ev.kind, repo: path.resolve(repo) };
+    if (ev.managerTarget) meta.managerTarget = ev.managerTarget;
+    if (ev.ticketId) meta.ticketId = ev.ticketId;
     const body = [
       `# HANDOFF — ${ev.kind}`,
       `<!-- ai-pet-handoff:${JSON.stringify(meta)} -->`,

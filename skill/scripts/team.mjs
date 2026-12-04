@@ -53,6 +53,7 @@ import {
   decideFeasibility,
   decideRequest,
   decideAccept,
+  registerAcceptanceManager,
   showDecision,
   setPolicy,
   deliverPack,
@@ -124,7 +125,8 @@ function usage() {
   scan
   modules plan --title "..." --deliverable "..." [--deps a,b]
   modules list|dispatch [--tier light|standard|deep]|cancel
-  decide feasibility|request|accept|show|set
+  decide feasibility|request|accept|manager|show|set
+  decide manager --ticket T-001 [--session <Codex UUID>]
   deliver pack
   git status
   git land --module <id> [--into main] [--gate cmd] [--message 一行] [--bounce]
@@ -799,6 +801,7 @@ function cmdModules(repo, args) {
       spawn: !args.includes('--no-spawn'),
       launch: args.includes('--launch'),
       codeRepo: argVal(args, '--code-repo') || undefined,
+      managerSessionId: process.env.CODEX_THREAD_ID,
     }), null, 2));
     return;
   }
@@ -851,6 +854,14 @@ function cmdDecide(repo, args) {
       host: argVal(rest, '--host') || '',
       score: argVal(rest, '--score'),
       fixups: argVal(rest, '--fixups'),
+      managerSessionId: process.env.CODEX_THREAD_ID,
+    }), null, 2));
+    return;
+  }
+  if (sub === 'manager') {
+    console.log(JSON.stringify(registerAcceptanceManager(teamDir(repo), {
+      ticketId: argVal(rest, '--ticket'),
+      sessionId: argVal(rest, '--session') || undefined,
     }), null, 2));
     return;
   }
@@ -867,7 +878,7 @@ function cmdDecide(repo, args) {
     }), null, 2));
     return;
   }
-  console.error('usage: team decide feasibility|request|accept|show|set');
+  console.error('usage: team decide feasibility|request|accept|manager|show|set');
   process.exitCode = 1;
 }
 
