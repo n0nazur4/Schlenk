@@ -1,5 +1,6 @@
 # 派单与会话（dispatch）
 
+> 本文件不改变角色：管理员会话不实现、不改代码、不自己跑任务。subagent、补测试、提交都派给 Worker。
 > 主路径：管理层在一个 turn 里开多个 `subagent`，每个 `cwd` 指向自己的任务工作树。
 > 兜底：用户亲自接手时用 `handoff` + 顶层会话。
 
@@ -105,5 +106,5 @@ node .team/tools/team.mjs link T-001 --session <返回的 agent id>
 `team ticket dispatch … --host auto --launch [--code-repo <代码仓>]` / `team modules dispatch --host auto --launch`：
 每张工单建独立 git 工作树 `<代码仓>.wt/<worker>`（分支 `team/<worker>`），用宿主 headless CLI 后台执行，日志在 `.team/runs/`。
 默认命令：Codex `codex exec`、Cursor `cursor-agent -p`、Zcode `zcode -p --mode edit`、DSH `dsh --profile headless`、Claude `claude -p`；可在 `.team/hosts.json` 的 `hosts.<id>.headless` 覆盖。
-额度失败自动改派时沿用 `--launch`。管理员负责：在工作树复跑验收、提交（Worker 沙箱常写不了主仓 .git）、合并到集成分支。
-已知环境坑：DSH 沙箱在部分目录 ACL 初始化失败；Cursor CLI 需能连 agentn.global.api5.cursor.sh；Zcode `edit` 模式不能执行命令（测试由管理员补跑）。
+额度失败自动改派时沿用 `--launch`。验收复跑、补测试和提交都另派 Worker。管理员只用 `team git land` 收口，不在本会话改代码或跑任务。
+已知环境坑：DSH 沙箱在部分目录 ACL 初始化失败；Cursor CLI 需能连 agentn.global.api5.cursor.sh；Zcode `edit` 模式不能执行命令（测试另派 Worker）。
