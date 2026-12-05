@@ -5,6 +5,7 @@
  *   {cwd}     工单工作树目录      {team}    .team 目录
  *   {gitdir}  主仓 .git 目录      {prompt}  提示词文本
  *   {promptFile} 提示词文件路径
+ *   {sessionTitle} 工单会话标题，可传给宿主支持的原生标题参数
  * 模板里用 "-" 表示从 stdin 读提示词（codex / dsh），否则把 {prompt} 当参数传。
  *
  * 只负责「拉起 + 留痕」：Worker 完成后自行 team ticket report；额度失败由 report 自动改派。
@@ -29,8 +30,30 @@ export const DEFAULT_HEADLESS = {
   zcode: ['zcode', '--cwd', '{cwd}', '--mode', 'edit', '-p', '{prompt}'],
   dsh: ['dsh', '--profile', 'headless', '--approval-policy', 'never', '--permission-mode', 'danger-full-access',
     '--add-dir', '{team}', '--add-dir', '{gitdir}', '{prompt}'],
-  claude: ['claude', '-p', '--add-dir', '{team}', '{prompt}'],
+  claude: ['claude', '-p', '--add-dir', '{team}', '--', '{prompt}'],
 };
+
+export function workerSessionTitle(sessionLabel, fallback) {
+  const normalize = (value) => String(value || '').replace(/[\0\r\n\u2028\u2029]+/gu, ' ').trim();
+  return normalize(sessionLabel) || normalize(fallback);
+}
+
+function isDirectClaude(host, template) {
+  return host === 'claude' && /^claude(?:\.(?:exe|cmd|bat))?$/iu.test(path.win32.basename(template[0]));
+}
+
+function sessionTitleTemplate(host, template) {
+  if (template.some((arg) => arg.includes('{sessionTitle}'))) {
+    return { template, via: 'configured-argument' };
+  }
+  // A wrapper can opt in with the placeholder. Only direct Claude commands
+  // get the native flag automatically, including existing custom templates.
+  const hasName = template.some((arg) => /^(?:-n|--name)(?:=|$)/u.test(arg));
+  if (isDirectClaude(host, template) && !hasName) {
+    return { template: [template[0], '--name={sessionTitle}', ...template.slice(1)], via: 'claude-name' };
+  }
+  return { template, via: 'pm' };
+}
 
 function git(repo, args) {
   const r = spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', windowsHide: true });
@@ -96,9 +119,9 @@ function cleanArgv(argv) {
 }
 
 /** Worker 启动提示：指向工作包 + 工作树 / 回写约定 */
-export function workerPrompt({ ticketId, promptFile, cwd, branch, teamRoot, teamCli }) {
+export function workerPrompt({ ticketId, sessionTitle, promptFile, cwd, branch, teamRoot, teamCli }) {
   return [
-    `你是 Worker（不是 Router），负责工单 ${ticketId}。先完整读工作包并严格按目标与验收执行：`,
+    `你是 Worker（不是 Router），负责工单 ${ticketId}${sessionTitle ? `「${sessionTitle}」` : ''}。先完整读工作包并严格按目标与验收执行：`,
     `  ${promptFile}`,
     '',
     `1. 代码目录是独立 git 工作树：${cwd}（分支 ${branch}）。只在这里改；不要 push / merge / 切分支；完成后在本分支 commit（信息以 "${ticketId}:" 开头），提交失败就把改动留在工作树。`,
@@ -116,32 +139,43 @@ export function workerPrompt({ ticketId, promptFile, cwd, branch, teamRoot, team
  * @param {object} [p.model] 选中的模型档 {id, effort, tier}；用于填 headless 模板的 {model}/{effort}/{tier}
  * @returns {{ok:boolean, pid?:number, log?:string, command?:string[], reason?:string, cwd?:string}}
  */
-export function launchWorker({ host, hostCfg = {}, ticketId, workerId, promptFile, td, codeRepo, teamCli, dryRun = false, links = [], model = null }) {
-  const template = hostCfg.headless || DEFAULT_HEADLESS[host];
-  if (!template) return { ok: false, reason: `宿主 ${host} 未配置 headless 命令` };
+export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLabel, promptFile, td, codeRepo, teamCli, dryRun = false, links = [], model = null }) {
+  const command = hostCfg.headless || DEFAULT_HEADLESS[host];
+  const title = workerSessionTitle(sessionLabel, ticketId);
+  const notLaunched = { title, status: 'not-launched' };
+  if (!command?.length) {
+    return { ok: false, reason: `宿主 ${host} 未配置 headless 命令`, sessionTitle: notLaunched };
+  }
   const wt = codeRepo ? ensureWorktree(codeRepo, workerId, 'HEAD', links) : { ok: true, cwd: path.dirname(td), branch: '', gitdir: '' };
-  if (!wt.ok) return { ok: false, reason: `工作树创建失败：${wt.reason}` };
+  if (!wt.ok) return { ok: false, reason: `工作树创建失败：${wt.reason}`, sessionTitle: notLaunched };
   const runs = path.join(td, 'runs');
   fs.mkdirSync(runs, { recursive: true });
   const prompt = workerPrompt({
-    ticketId, promptFile, cwd: wt.cwd, branch: wt.branch,
+    ticketId, sessionTitle: title, promptFile, cwd: wt.cwd, branch: wt.branch,
     teamRoot: path.dirname(td), teamCli,
   });
   const pFile = path.join(runs, `${workerId}.prompt.md`);
   fs.writeFileSync(pFile, prompt, 'utf8');
   // 命令行参数只传一行指针：多行文本经 Windows cmd 传递会在换行处截断
-  const pointer = `读取并严格执行这个文件里的全部指示（Worker 工作包）：${pFile}`;
+  const pointer = `工单「${title}」。读取并严格执行这个文件里的全部指示（Worker 工作包）：${pFile}`;
   const vars = {
     cwd: wt.cwd, team: td, gitdir: wt.gitdir, prompt: pointer, promptFile: pFile,
     model: model?.id || hostCfg.model?.id || '',
     effort: model?.effort || '',
     tier: model?.tier || '',
+    sessionTitle: title,
   };
-  const argv = cleanArgv(fill(template, vars));
+  const { template, via } = sessionTitleTemplate(host, command);
+  // Older Claude templates express file input with a shell redirect. The
+  // launcher already owns stdin, so remove the literal redirect arguments.
+  const legacyStdin = isDirectClaude(host, template)
+    && template.at(-2) === '<' && template.at(-1) === '{promptFile}';
+  const argv = cleanArgv(fill(legacyStdin ? template.slice(0, -2) : template, vars));
   const log = path.join(runs, `${workerId}.${host}.log`);
-  const viaStdin = argv[argv.length - 1] === '-';
+  const viaStdin = legacyStdin || argv.at(-1) === '-';
   const record = { ok: true, host, ticketId, workerId, cwd: wt.cwd, branch: wt.branch, log,
     model: model?.id || hostCfg.model?.id || '', tier: model?.tier || '', effort: model?.effort || '',
+    sessionTitle: { title, via, status: via === 'pm' ? 'pm-only' : dryRun ? 'planned' : 'requested' },
     command: argv.map((a) => (a === pointer ? '<prompt>' : a)) };
   if (dryRun) return { ...record, dryRun: true };
 
@@ -154,7 +188,7 @@ export function launchWorker({ host, hostCfg = {}, ticketId, workerId, promptFil
     child.once('error', (error) => fs.appendFileSync(log, `[pm] ${error.message}\n`));
     child.unref();
     return child.pid === undefined
-      ? { ...record, ok: false, reason: '后台启动器未能启动' }
+      ? { ...record, ok: false, reason: '后台启动器未能启动', sessionTitle: notLaunched }
       : { ...record, pid: child.pid };
   }
 
@@ -168,7 +202,7 @@ export function launchWorker({ host, hostCfg = {}, ticketId, workerId, promptFil
     child.once('error', (error) => fs.appendFileSync(log, `[pm] ${error.message}\n`));
     child.unref();
     return child.pid === undefined
-      ? { ...record, ok: false, reason: '宿主未能启动' }
+      ? { ...record, ok: false, reason: '宿主未能启动', sessionTitle: notLaunched }
       : { ...record, pid: child.pid };
   } finally {
     if (typeof input === 'number') fs.closeSync(input);

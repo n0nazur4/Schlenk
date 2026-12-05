@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import { quotaState, hostQuota, routeHost, isQuotaError, DEFAULT_HOSTS, inferTier, selectModel } from '../../src/host-router.mjs';
 import { recordSnapshots, loadHistory, burnFor } from '../../src/quota-history.mjs';
 import { launchWorker } from '../../src/host-launch.mjs';
+import { relaunchTicket } from '../../src/ticket-dispatch.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const cli = path.join(root, 'skill', 'scripts', 'team.mjs');
@@ -159,8 +160,9 @@ test('CLI：--launch 为工单建独立工作树并生成 headless 命令；额�
   fs.rmSync(path.join(dir, '.git'), { recursive: true, force: true });
   g(['init', '-q']); g(['config', 'user.email', 't@t']); g(['config', 'user.name', 't']);
   fs.writeFileSync(path.join(dir, 'a.txt'), 'x'); g(['add', 'a.txt']); g(['commit', '-q', '-m', 'init']);
+  const session = '导出修复 & 回归（后台）';
   const d = run(dir, ['ticket', 'dispatch', '--title', '导出改后台线程', '--goal', '修复卡死并补测试',
-    '--host', 'auto', '--launch', '--worker', 'w-exp'], env);
+    '--session', session, '--host', 'auto', '--launch', '--worker', 'w-exp'], env);
   assert.equal(d.status, 0, d.stderr);
   const proof = JSON.parse(d.stdout);
   assert.equal(proof.host, 'codex');
@@ -168,13 +170,42 @@ test('CLI：--launch 为工单建独立工作树并生成 headless 命令；额�
   assert.ok(fs.existsSync(proof.headless.cwd), '工作树已创建');
   assert.equal(proof.headless.branch, 'team/w-exp');
   assert.equal(proof.headless.command[0], 'codex');
+  assert.deepEqual(proof.headless.sessionTitle, { title: session, via: 'pm', status: 'pm-only' });
+  assert.ok(proof.headless.command.includes('--ephemeral'));
   assert.ok(proof.headless.command.includes('<prompt>') || proof.headless.command.at(-1) === '-');
-  assert.match(fs.readFileSync(path.join(dir, '.team', 'runs', 'w-exp.prompt.md'), 'utf8'), /独立 git 工作树/);
+  const brief = fs.readFileSync(path.join(dir, '.team', 'runs', 'w-exp.prompt.md'), 'utf8');
+  assert.match(brief, /独立 git 工作树/);
+  assert.ok(brief.includes(session));
+
+  const relaunched = relaunchTicket(dir, path.join(dir, '.team'), { ticketId: proof.ticket.id, dryRun: true });
+  assert.equal(relaunched.ok, true);
+  assert.equal(relaunched.cwd, proof.headless.cwd);
+  assert.deepEqual(relaunched.sessionTitle, proof.headless.sessionTitle);
 
   const r = run(dir, ['ticket', 'report', '--id', proof.ticket.id, '--kind', 'blocked',
     '--conclusion', '中断', '--gap', '403 预扣费额度失败'], env);
   assert.match(r.stdout, /"rerouted": true/);
-  assert.match(r.stdout, /已在后台拉起/);
+  assert.match(r.stdout, /已预演后台派工/);
+  const tickets = JSON.parse(fs.readFileSync(path.join(dir, '.team', 'tickets.json'), 'utf8')).tickets;
+  assert.equal(tickets[0].assignment.sessionLabel, session);
+  assert.equal(tickets[0].launch.sessionTitle.title, session);
+});
+
+test('launchWorker: Claude plans a native title and configured wrappers get a single title argument', (t) => {
+  const td = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-launch-title-'));
+  t.after(() => fs.rmSync(td, { recursive: true, force: true }));
+  const sessionLabel = '--会话标题 "双引号" %PATH% & more';
+  const base = { host: 'claude', ticketId: 'T-901', workerId: 'w-title', sessionLabel,
+    promptFile: path.join(td, 'p.md'), td, teamCli: cli, dryRun: true };
+  const native = launchWorker(base);
+  assert.deepEqual(native.sessionTitle, { title: sessionLabel, via: 'claude-name', status: 'planned' });
+  assert.deepEqual(native.command.slice(1), [`--name=${sessionLabel}`, '-p', '--add-dir', td, '--', '<prompt>']);
+  const wrapped = launchWorker({
+    ...base,
+    hostCfg: { headless: ['wrapper', '--verified-title', '{sessionTitle}', '{prompt}'] },
+  });
+  assert.deepEqual(wrapped.sessionTitle, { title: sessionLabel, via: 'configured-argument', status: 'planned' });
+  assert.deepEqual(wrapped.command, ['wrapper', '--verified-title', sessionLabel, '<prompt>']);
 });
 
 test('quotaState：返回已用比例与重置剩余分钟', () => {

@@ -96,9 +96,7 @@ test('ticket dispatch: create+assign+PROMPT+handoff; Router must not implement',
   assert.match(handoffBody, /\$takeover/);
   assert.match(handoffBody, /ai-pet-handoff:/);
 
-  assert.match(j.humanNext, /请新开/);
-  assert.match(j.humanNext, /Worker/);
-  assert.match(j.humanNext, /禁止继续实现|只盯/);
+  assert.equal(j.humanNext, `「淘宝选型」（T-001）请在 chatgpt 新开同名 Worker 会话，粘贴工作包 ${j.worker.promptFile} 中的指令。`);
 
   // Router path must never claim self-execution steps
   const blob = JSON.stringify(j);
@@ -138,7 +136,7 @@ test('ticket dispatch --host codex also requires paste next-step', () => {
   assert.equal(r.status, 0, r.stderr + r.stdout);
   const j = JSON.parse(r.stdout);
   assert.equal(j.routerMustNotImplement, true);
-  assert.match(j.humanNext, /请新开.*Worker|粘贴 PROMPT/s);
+  assert.match(j.humanNext, /请在 codex 新开同名 Worker 会话/);
   assert.match(j.handoff.takeover, /\$takeover/);
   assert.equal(j.launch?.reason, 'host_cannot_open_window');
 });

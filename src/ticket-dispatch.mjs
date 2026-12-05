@@ -7,7 +7,7 @@
  * "请新开 Worker 会话粘贴" next step when spawn is unavailable.
  */
 import { routeHost, loadHosts, inferTier, selectModel } from './host-router.mjs';
-import { launchWorker } from './host-launch.mjs';
+import { launchWorker, workerSessionTitle } from './host-launch.mjs';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -22,6 +22,20 @@ const PASTE_HOSTS = new Set(['codex', 'chatgpt', 'zcode', 'generic', 'claude']);
 
 function nowIso() {
   return new Date().toISOString();
+}
+
+function saveHeadlessLaunch(td, ticketId, codeRepo, launch) {
+  const store = loadTickets(td);
+  const ticket = store.tickets.find((item) => item.id === ticketId);
+  if (!ticket) return;
+  ticket.launch = {
+    codeRepo,
+    ok: launch.ok,
+    log: launch.log || '',
+    cwd: launch.cwd || '',
+    sessionTitle: launch.sessionTitle,
+  };
+  saveTickets(td, store);
 }
 
 function sanitizeId(name) {
@@ -125,7 +139,7 @@ export function dispatchTicket(repo, td, opts = {}) {
     throw err;
   }
 
-  const sessionLabel = (opts.session || title).trim();
+  const sessionLabel = workerSessionTitle(opts.session, title);
   const workerId = sanitizeId(opts.worker || `w-${sessionLabel}`);
   const paths = Array.isArray(opts.paths) ? opts.paths.filter(Boolean) : [];
   let host = String(opts.host || 'generic').toLowerCase();
@@ -247,7 +261,7 @@ export function dispatchTicket(repo, td, opts = {}) {
   reportTicket(td, {
     ticketId: ticket.id,
     kind: 'note',
-    summary: `Router dispatched Worker「${sessionLabel}」(${workerId}) host=${host}; prompt=${promptFile}`.slice(0, 200),
+    summary: `Worker「${sessionLabel}」已派往 ${host}`.slice(0, 200),
   });
 
   let launch = null;
@@ -256,27 +270,22 @@ export function dispatchTicket(repo, td, opts = {}) {
   if (opts.launch) {
     // 无界面拉起：独立工作树 + 宿主 headless CLI 后台执行，不需要人去开会话
     const teamCli = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'team.mjs');
+    const codeRepo = opts.codeRepo || repo;
     headless = launchWorker({
       host,
       hostCfg: loadHosts(td).hosts[host] || {},
       links: loadHosts(td).worktreeLinks || [],
       ticketId: ticket.id,
       workerId,
+      sessionLabel: assigned.assignment.sessionLabel,
       promptFile,
       td,
-      codeRepo: opts.codeRepo || repo,
+      codeRepo,
       teamCli,
       dryRun,
       model: modelSpec,
     });
-    {
-      const store = loadTickets(td);
-      const t = store.tickets.find((x) => x.id === ticket.id);
-      if (t) {
-        t.launch = { codeRepo: opts.codeRepo || repo, ok: headless.ok, log: headless.log || '', cwd: headless.cwd || '' };
-        saveTickets(td, store);
-      }
-    }
+    saveHeadlessLaunch(td, ticket.id, codeRepo, headless);
     launch = { skipped: !headless.ok, reason: headless.ok ? 'headless' : headless.reason, host };
   } else if (doSpawn && canNativeOpen) {
     launch = openHosts(repo, registry, {
@@ -310,11 +319,17 @@ export function dispatchTicket(repo, td, opts = {}) {
     launch?.launches?.skipped ||
     !canNativeOpen;
 
-  const humanNext = headless?.ok
-    ? `已在后台拉起 ${host} Worker（工作树 ${headless.cwd}，日志 ${headless.log}）。Router 只盯 team status。`
-    : needsPaste
-    ? `请新开名为「${sessionLabel}」的 Worker 会话，粘贴 PROMPT：${promptFile}（takeover: ${handoff.takeover}）。Router/$pm 本会话禁止继续实现，只盯 team status / ticket ask-sponsor。`
-    : `已尝试拉起宿主窗口「${sessionLabel}」。Router/$pm 本会话禁止继续实现，只盯 team status / ticket ask-sponsor。`;
+  const ticketLabel = `「${sessionLabel}」（${ticket.id}）`;
+  let humanNext;
+  if (headless?.ok) {
+    const start = dryRun ? '已预演后台派工' : '已提交后台启动';
+    const naming = headless.sessionTitle.status === 'pm-only' ? '。标题已记录在 PM' : '';
+    humanNext = `${ticketLabel}${start}到 ${host}${naming}。`;
+  } else if (needsPaste) {
+    humanNext = `${ticketLabel}请在 ${host} 新开同名 Worker 会话，粘贴工作包 ${promptFile} 中的指令。`;
+  } else {
+    humanNext = `${ticketLabel}已请求 ${host} 打开 Worker 窗口。`;
+  }
 
   const proof = {
     ok: true,
@@ -375,7 +390,7 @@ export function rerouteTicket(repo, td, { ticketId, exclude = [], dryRun = false
     exclude: tried,
     reuseTicket: t,
     worker: `${t.assignment?.workerId || 'w-' + t.id}-r${tried.length}`,
-    session: `${t.title}（改派）`,
+    session: t.assignment?.sessionLabel || t.title,
     dryRun,
     spawn,
     quota,
@@ -400,10 +415,12 @@ export function relaunchTicket(repo, td, { ticketId, dryRun = false } = {}) {
   const hostCfg = loadHosts(td).hosts[host] || {};
   const tierInfo = inferTier({ text: `${t.title} ${t.goal || ''}`, paths: [] });
   const model = selectModel(hostCfg, t.assignment.tier || tierInfo.tier);
+  const codeRepo = t.launch?.codeRepo || repo;
   const res = launchWorker({
-    host, hostCfg, model, ticketId, workerId, promptFile, td,
-    codeRepo: t.launch?.codeRepo || repo, teamCli, dryRun, links: loadHosts(td).worktreeLinks || [],
+    host, hostCfg, model, ticketId, workerId, sessionLabel: t.assignment.sessionLabel || t.title, promptFile, td,
+    codeRepo, teamCli, dryRun, links: loadHosts(td).worktreeLinks || [],
   });
+  if (!dryRun) saveHeadlessLaunch(td, ticketId, codeRepo, res);
   reportTicket(td, { ticketId, kind: 'note', summary: `relaunch ${host} in ${res.cwd || '?'}`.slice(0, 200) });
   return res;
 }
