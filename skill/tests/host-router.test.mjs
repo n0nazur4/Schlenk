@@ -15,7 +15,6 @@ import { fileURLToPath } from 'node:url';
 import { quotaState, hostQuota, routeHost, isQuotaError, DEFAULT_HOSTS, inferTier, selectModel } from '../../src/host-router.mjs';
 import { recordSnapshots, loadHistory, burnFor } from '../../src/quota-history.mjs';
 import { launchWorker } from '../../src/host-launch.mjs';
-import { relaunchTicket } from '../../src/ticket-dispatch.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const cli = path.join(root, 'skill', 'scripts', 'team.mjs');
@@ -177,7 +176,9 @@ test('CLI：--launch 为工单建独立工作树并生成 headless 命令；额�
   assert.match(brief, /独立 git 工作树/);
   assert.ok(brief.includes(session));
 
-  const relaunched = relaunchTicket(dir, path.join(dir, '.team'), { ticketId: proof.ticket.id, dryRun: true });
+  const restart = run(dir, ['ticket', 'relaunch', '--id', proof.ticket.id, '--dry-run'], env);
+  assert.equal(restart.status, 0, restart.stderr);
+  const relaunched = JSON.parse(restart.stdout);
   assert.equal(relaunched.ok, true);
   assert.equal(relaunched.cwd, proof.headless.cwd);
   assert.deepEqual(relaunched.sessionTitle, proof.headless.sessionTitle);

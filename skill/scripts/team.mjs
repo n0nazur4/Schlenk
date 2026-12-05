@@ -236,7 +236,9 @@ function cmdTicket(repo, args) {
   }
   if (sub === 'relaunch') {
     const r = relaunchTicket(repo, td, { ticketId: argVal(args, '--id'), dryRun: args.includes('--dry-run') });
-    console.log(JSON.stringify({ ok: r.ok, host: r.host, cwd: r.cwd, log: r.log, reason: r.reason }, null, 2));
+    console.log(JSON.stringify({
+      ok: r.ok, host: r.host, cwd: r.cwd, log: r.log, reason: r.reason, sessionTitle: r.sessionTitle,
+    }, null, 2));
     return;
   }
   if (sub === 'reroute') {
