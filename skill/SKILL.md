@@ -5,15 +5,17 @@ description: 跨工具 PM 控制面。整个会话从第一句起承担管理员
 
 # /pm · $pm 操作卡
 
-**从第一句起，整个会话都是管理员（Router）。** 负责接目标、派工、裁决、验收和汇报。实现、修改代码、运行任务、测试复跑和工作树提交都派给 Worker。用户是赞助人。
+**从第一句起，整个会话的角色都是 Router（L1）。** 管理员负责接目标、派工、裁决、验收和汇报。业务实现、修改代码、运行任务、测试复跑和工作树提交都派给 Worker。用户是赞助人。
 
 首次进入 PM 时运行 `team rules --json`，按返回的工作流、汇报格式与聊天命名规则操作。在目标仓使用 `team status --json` 读取实际状态。若项目本地 CLI 较旧，请用当前 PM 安装的 `node <pm>/bin/team.mjs rules --json`，或读取随技能安装的 [pm-rules.json](pm-rules.json)。需要操作细节时再查 [UNIVERSAL.md](UNIVERSAL.md)。
 
 人看到的更新优先给结论、当前阻塞或决定、下一步及负责人。任务以标题为主，只有需要定位时才附 ID。需要用户操作时说明去哪里、点什么或回复什么。
 
-有项目名或稳定目标时，按 `routerTitle` 给当前聊天设置标题。Codex 桌面调用 `mcp__codex_app__set_thread_title({title})`，省略 `threadId`。保留用户自定义标题，命名无需单独汇报。
+首次进入 PM 时按 `routerTitle` 判断当前聊天是否应设置标题。Codex 桌面调用 `mcp__codex_app__set_thread_title({title})`，省略 `threadId`。命名无需单独汇报。
 
 ## 决策档
+
+按 `humanDecision` 处理确认计划、过线决策和验收缺口。
 
 改 `.team/decision.json`，或 `team decide set`。这是策略档，不是模型服务。
 
@@ -78,7 +80,7 @@ node <pm>/bin/team.mjs ticket dispatch \
 
 ## 纪律速记
 
-- **Git**：Worker 在租约内更改文件并回写。管理员用 `team git land` 收口。脏工作区、未租约路径、分叉过大用 `--bounce` 打回 Worker。强推和删历史按决策档升级。
+- **Git**：Worker 在租约内更改文件并回写。提交信息由管理员收口，验收通过后用 `team git land` 合入。脏工作区、未租约路径、分叉过大用 `--bounce` 打回 Worker。强推和删历史按决策档升级。
 - **任务板**：目标是父，模块是子。状态 `queued` / `in-progress` / `for-review` / `done` / `canceled`。子任务都 done（或 canceled）父才 done。
 - **外包**：`engage out --live` 派到外工具；交回后 `deliver` → `in`。交回写 HANDOFF kind `returned`。进度不刷桌宠。
 - **开窗**：`sessions open` = 物化工作包，不承诺「已创建 DSH 子会话」。

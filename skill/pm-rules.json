@@ -52,7 +52,7 @@
   },
   "routerTitle": {
     "format": "【PM】<项目或稳定目标>",
-    "when": "首次进入 PM 且知道项目名或稳定目标时设置一次，保留用户已有的自定义标题。",
+    "when": "首次进入 PM 且知道项目名或稳定目标时，为新聊天或已知使用默认标题的聊天设置一次。保留用户自定义标题及来源不明的旧聊天标题。",
     "codexDesktop": "调用 mcp__codex_app__set_thread_title({title})，省略 threadId 以定位调用它的当前聊天。",
     "otherHosts": "只有宿主的原生标题接口能明确定位当前聊天时才设置。否则在 PM 中沿用该名称，继续协作。",
     "announce": false
