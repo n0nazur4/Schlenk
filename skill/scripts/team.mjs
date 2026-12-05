@@ -100,6 +100,7 @@ function refreshSessions(td) {
 function usage() {
   console.log(`team <command>
   init [--force]
+  rules [--json]        # PM interaction rules as JSON (no project required)
   status [--json]
   hosts [--task "文字"] [--scores]     # 宿主额度/排名；--scores 历史成绩表
   plan "<goal>"                         # new-project stage L2s
@@ -930,9 +931,14 @@ function cmdDeliver(repo, args) {
 function main() {
   const args = process.argv.slice(2);
   const cmd = args[0];
-  const repo = findRepo();
   try {
     if (!cmd || cmd === '-h' || cmd === '--help') return usage();
+    if (cmd === 'rules') {
+      const rules = JSON.parse(fs.readFileSync(new URL('../pm-rules.json', import.meta.url), 'utf8'));
+      console.log(JSON.stringify(rules));
+      return;
+    }
+    const repo = findRepo();
     if (cmd === 'init') return cmdInit(repo, args.slice(1));
     if (cmd === 'status') return cmdStatus(repo, args.slice(1));
     if (cmd === 'plan') {
