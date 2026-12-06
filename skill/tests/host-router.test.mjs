@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { setTimeout } from 'node:timers/promises';
 import { quotaState, hostQuota, routeHost, isQuotaError, DEFAULT_HOSTS, inferTier, selectModel } from '../../src/host-router.mjs';
 import { recordSnapshots, loadHistory, burnFor } from '../../src/quota-history.mjs';
 import { launchWorker } from '../../src/host-launch.mjs';
@@ -39,8 +40,8 @@ function run(cwd, args, env = {}) {
   });
 }
 
-function fixture(snapshots) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'team-host-router-'));
+function fixture(snapshots, prefix = 'team-host-router-') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   fs.mkdirSync(path.join(dir, '.git'));
   const quotaFile = path.join(dir, 'state.json');
   fs.writeFileSync(quotaFile, JSON.stringify({ snapshots }), 'utf8');
@@ -120,6 +121,12 @@ test('CLI：ticket dispatch --host auto 写入宿主与理由；回写 403 自�
   assert.match(proof.routing.reason, /擅长/);
   const pack = fs.readFileSync(proof.worker.promptFile, 'utf8');
   assert.match(pack, /派工理由/);
+  const brief = JSON.parse(fs.readFileSync(proof.worker.briefFile, 'utf8'));
+  assert.equal(brief.ticket.id, proof.ticket.id);
+  assert.equal(brief.markdown, proof.worker.promptFile);
+  assert.equal(path.normalize(brief.workspace.cwd), dir);
+  assert.equal(proof.handoff.meta.promptPath, proof.worker.promptFile.replaceAll('\\', '/'));
+  assert.doesNotMatch(JSON.stringify(brief), /派工理由|hostHistory/);
 
   const r = run(dir, ['ticket', 'report', '--id', proof.ticket.id, '--kind', 'blocked',
     '--conclusion', '中断', '--gap', 'API Error: 403 用户额度不足'], env);
@@ -140,7 +147,11 @@ test('CLI：modules dispatch --host auto 把并行模块分散到不同宿主', 
   assert.equal(run(dir, ['decide', 'feasibility', '--verdict', 'do', '--reason', 'ok'], env).status, 0);
   const out = run(dir, ['modules', 'dispatch', '--host', 'auto'], env);
   assert.equal(out.status, 0, out.stderr);
-  const hosts = JSON.parse(out.stdout).dispatched.map((x) => x.host);
+  const dispatched = JSON.parse(out.stdout).dispatched;
+  const hosts = dispatched.map((x) => x.host);
+  for (const item of dispatched) {
+    assert.equal(JSON.parse(fs.readFileSync(item.briefFile, 'utf8')).ticket.id, item.ticketId);
+  }
   assert.equal(hosts.length, 3);
   assert.ok(new Set(hosts).size >= 2, `都是 UI 任务也不该全压给一个宿主：${hosts}`);
 });
@@ -153,42 +164,110 @@ test('CLI：team hosts 列出额度来源与排名', () => {
   assert.match(out.stdout, /★ codex/);
 });
 
-test('CLI：--launch 为工单建独立工作树并生成 headless 命令；额度改派沿用无界面拉起', () => {
-  const { dir, env } = fixture(healthySnapshots());
-  const g = (args) => spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true });
+test('CLI：JSON 工单贯穿实际后台启动、原地重启和 403 改派', async (t) => {
+  const { dir, env } = fixture(healthySnapshots(), 'team host 工作树 & ');
+  t.after(() => Promise.all([dir, dir + '.wt'].map((target) => fs.promises.rm(target, {
+    recursive: true, force: true, maxRetries: 10,
+  }))));
+  const git = (args) => {
+    const result = spawnSync('git', ['-C', dir, ...args], { encoding: 'utf8', windowsHide: true });
+    assert.equal(result.status, 0, result.stderr);
+  };
   fs.rmSync(path.join(dir, '.git'), { recursive: true, force: true });
-  g(['init', '-q']); g(['config', 'user.email', 't@t']); g(['config', 'user.name', 't']);
-  fs.writeFileSync(path.join(dir, 'a.txt'), 'x'); g(['add', 'a.txt']); g(['commit', '-q', '-m', 'init']);
-  const session = '导出修复 & 回归（后台）';
-  const d = run(dir, ['ticket', 'dispatch', '--title', '导出改后台线程', '--goal', '修复卡死并补测试',
-    '--session', session, '--host', 'auto', '--launch', '--worker', 'w-exp'], env);
-  assert.equal(d.status, 0, d.stderr);
-  const proof = JSON.parse(d.stdout);
-  assert.equal(proof.host, 'codex');
-  assert.ok(proof.headless.ok, JSON.stringify(proof.headless));
-  assert.ok(fs.existsSync(proof.headless.cwd), '工作树已创建');
-  assert.equal(proof.headless.branch, 'team/w-exp');
-  assert.equal(proof.headless.command[0], 'codex');
-  assert.deepEqual(proof.headless.sessionTitle, { title: session, via: 'pm', status: 'pm-only' });
-  assert.ok(proof.headless.command.includes('--ephemeral'));
-  assert.ok(proof.headless.command.includes('<prompt>') || proof.headless.command.at(-1) === '-');
-  const brief = fs.readFileSync(path.join(dir, '.team', 'runs', 'w-exp.prompt.md'), 'utf8');
-  assert.match(brief, /独立 git 工作树/);
-  assert.ok(brief.includes(session));
+  git(['init', '-q']);
+  git(['config', 'user.email', 't@t']);
+  git(['config', 'user.name', 't']);
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'x');
+  git(['add', 'a.txt']);
+  git(['commit', '-q', '-m', 'init']);
 
-  const restart = run(dir, ['ticket', 'relaunch', '--id', proof.ticket.id, '--dry-run'], env);
+  const td = path.join(dir, '.team');
+  const fake = path.join(dir, 'fake host.mjs');
+  fs.writeFileSync(fake, [
+    "import fs from 'node:fs';",
+    "const [title, prompt] = process.argv.slice(2);",
+    "const input = prompt === '-' ? fs.readFileSync(0, 'utf8') : prompt;",
+    "const briefFile = prompt === '-' ? input.split('\\n')[1] : /JSON：(.+)。执行及回写说明：/u.exec(input)[1];",
+    "console.log(JSON.stringify({ title, cwd: process.cwd(), input, brief: JSON.parse(fs.readFileSync(briefFile, 'utf8')) }));",
+  ].join('\n'));
+  fs.writeFileSync(path.join(td, 'hosts.json'), JSON.stringify({
+    hosts: Object.fromEntries(Object.keys(cfg.hosts).map((host) => [host, {
+      headless: [process.execPath, fake, '{sessionTitle}', host === 'codex' ? '-' : '{prompt}'],
+      privateMarker: 'fixture-secret-should-never-enter-the-brief',
+    }])),
+  }));
+  const launchEnv = { ...env, TEAM_OPEN_DRY: '0' };
+  const session = '导出修复 "双引号" & %PATH%';
+  const title = '导出改后台线程 "原样"';
+  const goal = '修复卡死并补测试。\n' + '请查阅长说明。'.repeat(40) + '仅 Markdown 保留此细节。';
+  const dispatch = run(dir, ['ticket', 'dispatch', '--title', title, '--goal', goal,
+    '--session', session, '--host', 'codex', '--launch', '--worker', 'w-exp', '--paths', 'a.txt,src/**'], launchEnv);
+  assert.equal(dispatch.status, 0, dispatch.stderr);
+  const proof = JSON.parse(dispatch.stdout);
+  const { ticket, worker, headless } = proof;
+  const assertBrief = (brief, current) => {
+    assert.equal(brief.schemaVersion, 1);
+    assert.deepEqual(brief.ticket, {
+      id: ticket.id, title, goal: goal.replace('\n', ' ').slice(0, 200), goalHasDetails: true,
+    });
+    assert.deepEqual(brief.workspace, {
+      cwd: current.headless.cwd, branch: current.headless.branch, writeSet: ['a.txt', 'src/**'],
+    });
+    assert.deepEqual(brief.assignment, { workerId: current.worker.id, sessionLabel: session, host: current.host });
+    assert.deepEqual(brief.report.command.slice(-4), ['ticket', 'report', '--id', ticket.id]);
+    assert.equal(path.normalize(brief.report.cwd), dir);
+    assert.deepEqual(brief.report.kinds, ['ready', 'blocked']);
+    assert.equal(brief.markdown, current.worker.promptFile);
+    assert.match(fs.readFileSync(brief.markdown, 'utf8'), /仅 Markdown 保留此细节/);
+    assert.doesNotMatch(JSON.stringify(brief), /仅 Markdown 保留此细节|fixture-secret|hostHistory|reports/);
+  };
+  async function waitForHost(log, runNumber) {
+    const deadline = Date.now() + 8000;
+    do {
+      const lines = fs.existsSync(log) ? fs.readFileSync(log, 'utf8').split('\n').slice(0, -1) : [];
+      const line = lines.filter((entry) => entry.startsWith('{'))[runNumber - 1];
+      if (line) return JSON.parse(line);
+      assert.doesNotMatch(lines.join('\n'), /Error|could not/i);
+      await setTimeout(30);
+    } while (Date.now() < deadline);
+    assert.fail('模拟宿主未读取 JSON 工单：' + log);
+  }
+  assert.ok(headless.ok);
+  assert.equal(headless.branch, 'team/w-exp');
+  assert.equal(headless.briefFile, worker.briefFile);
+  const first = await waitForHost(headless.log, 1);
+  assert.equal(first.title, session);
+  assert.equal(path.normalize(first.cwd), path.normalize(headless.cwd));
+  assertBrief(first.brief, proof);
+  assert.ok(first.input.includes(worker.briefFile));
+
+  // An older dispatch can lack the JSON file. Relaunch derives it from the existing ticket.
+  fs.unlinkSync(worker.briefFile);
+  fs.writeFileSync(path.join(headless.cwd, 'a.txt'), 'existing edits');
+  const restart = run(dir, ['ticket', 'relaunch', '--id', ticket.id], launchEnv);
   assert.equal(restart.status, 0, restart.stderr);
   const relaunched = JSON.parse(restart.stdout);
   assert.equal(relaunched.ok, true);
-  assert.equal(relaunched.cwd, proof.headless.cwd);
-  assert.deepEqual(relaunched.sessionTitle, proof.headless.sessionTitle);
+  assert.equal(relaunched.cwd, headless.cwd);
+  assert.deepEqual(relaunched.sessionTitle, headless.sessionTitle);
+  assert.equal(fs.readFileSync(path.join(relaunched.cwd, 'a.txt'), 'utf8'), 'existing edits');
+  assert.deepEqual(await waitForHost(headless.log, 2), first);
 
-  const r = run(dir, ['ticket', 'report', '--id', proof.ticket.id, '--kind', 'blocked',
-    '--conclusion', '中断', '--gap', '403 预扣费额度失败'], env);
-  assert.match(r.stdout, /"rerouted": true/);
-  assert.match(r.stdout, /已预演后台派工/);
-  const tickets = JSON.parse(fs.readFileSync(path.join(dir, '.team', 'tickets.json'), 'utf8')).tickets;
-  assert.equal(tickets[0].assignment.sessionLabel, session);
+  const report = run(dir, ['ticket', 'report', '--id', ticket.id, '--kind', 'blocked',
+    '--conclusion', '中断', '--gap', '403 预扣费额度失败'], launchEnv);
+  assert.equal(report.status, 0, report.stderr);
+  assert.match(report.stdout, /"rerouted": true/);
+  const rerouted = JSON.parse(fs.readFileSync(path.join(td, 'dispatch-proof.json'), 'utf8'));
+  assert.notEqual(rerouted.host, proof.host);
+  assert.notEqual(rerouted.worker.briefFile, worker.briefFile);
+  assert.equal(rerouted.ticket.id, ticket.id);
+  const next = await waitForHost(rerouted.headless.log, 1);
+  assert.equal(next.title, session);
+  assert.ok(next.input.includes(rerouted.worker.briefFile));
+  assert.equal(path.normalize(next.cwd), path.normalize(rerouted.headless.cwd));
+  assertBrief(next.brief, rerouted);
+  const tickets = JSON.parse(fs.readFileSync(path.join(td, 'tickets.json'), 'utf8')).tickets;
+  assert.equal(tickets.length, 1);
   assert.equal(tickets[0].launch.sessionTitle.title, session);
 });
 

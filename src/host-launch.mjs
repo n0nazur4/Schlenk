@@ -11,9 +11,11 @@
  * 只负责「拉起 + 留痕」：Worker 完成后自行 team ticket report；额度失败由 report 自动改派。
  */
 import fs from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { clipOneLine } from './writeback.mjs';
 
 const windowsBackground = fileURLToPath(new URL('./windows-background.mjs', import.meta.url));
 
@@ -102,6 +104,45 @@ export function ensureWorktree(codeRepo, workerId, base = 'HEAD', links = []) {
   return { ok: true, cwd: dir, branch, gitdir: path.resolve(root, gitdir), linked };
 }
 
+export function writeWorkerBrief({ td, ticket, host, writeSet, cwd, branch, promptFile, teamCli }) {
+  const { id, title, goal, assignment } = ticket;
+  const key = createHash('sha256').update(JSON.stringify([id, assignment.workerId])).digest('hex').slice(0, 20);
+  const briefFile = path.join(td, 'dsh-open', `worker-${key}.json`);
+  const goalSummary = clipOneLine(goal);
+  const brief = {
+    schemaVersion: 1,
+    ticket: { id, title, goal: goalSummary, goalHasDetails: Boolean(goal && goal.trim() !== goalSummary) },
+    assignment: { workerId: assignment.workerId, sessionLabel: assignment.sessionLabel, host },
+    workspace: { cwd, branch: branch ?? (git(cwd, ['branch', '--show-current']).out || null), writeSet },
+    report: {
+      cwd: path.dirname(td),
+      command: ['node', teamCli, 'ticket', 'report', '--id', id],
+      kinds: ['ready', 'blocked'],
+      flags: ['--conclusion', '--gap', '--deliverable'],
+    },
+    markdown: promptFile,
+  };
+  fs.mkdirSync(path.dirname(briefFile), { recursive: true });
+  const temp = briefFile + '.' + randomUUID() + '.tmp';
+  try {
+    fs.writeFileSync(temp, JSON.stringify(brief) + '\n', 'utf8');
+    fs.renameSync(temp, briefFile);
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+  return briefFile;
+}
+
+function briefPrompt({ ticketId, title, briefFile, promptFile }) {
+  return [
+    `Worker 工单 ${ticketId}「${title}」。先读取结构化工单 JSON：`,
+    briefFile,
+    `按 JSON 的任务目标和写集执行。goalHasDetails 为 true 或 JSON 无法读取时，查阅 Markdown：${promptFile}`,
+    `在 JSON 指定的工作树中检查已有改动并继续；有写集时只改列出的路径。提交到当前分支，提交信息以 "${ticketId}:" 开头。不要 push、merge、切换分支或打开可见窗口。`,
+    '用 report 中的命令回写一行（结论最多 200 字）。遇额度耗尽或 403，用 --kind blocked 回写以触发改派。',
+  ].join('\n');
+}
+
 function fill(template, vars) {
   return template.map((a) => a.replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? `{${k}}`)));
 }
@@ -139,7 +180,7 @@ export function workerPrompt({ ticketId, sessionTitle, promptFile, cwd, branch, 
  * @param {object} [p.model] 选中的模型档 {id, effort, tier}；用于填 headless 模板的 {model}/{effort}/{tier}
  * @returns {{ok:boolean, pid?:number, log?:string, command?:string[], reason?:string, cwd?:string}}
  */
-export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLabel, promptFile, td, codeRepo, teamCli, dryRun = false, links = [], model = null }) {
+export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLabel, promptFile, brief, td, codeRepo, teamCli, dryRun = false, links = [], model = null }) {
   const command = hostCfg.headless || DEFAULT_HEADLESS[host];
   const title = workerSessionTitle(sessionLabel, ticketId);
   const notLaunched = { title, status: 'not-launched' };
@@ -150,14 +191,21 @@ export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLa
   if (!wt.ok) return { ok: false, reason: `工作树创建失败：${wt.reason}`, sessionTitle: notLaunched };
   const runs = path.join(td, 'runs');
   fs.mkdirSync(runs, { recursive: true });
-  const prompt = workerPrompt({
-    ticketId, sessionTitle: title, promptFile, cwd: wt.cwd, branch: wt.branch,
-    teamRoot: path.dirname(td), teamCli,
-  });
+  const briefFile = brief ? writeWorkerBrief({
+    ...brief, td, host, cwd: wt.cwd, branch: wt.branch, promptFile, teamCli,
+  }) : null;
+  const prompt = briefFile
+    ? briefPrompt({ ticketId, title, briefFile, promptFile })
+    : workerPrompt({
+      ticketId, sessionTitle: title, promptFile, cwd: wt.cwd, branch: wt.branch,
+      teamRoot: path.dirname(td), teamCli,
+    });
   const pFile = path.join(runs, `${workerId}.prompt.md`);
   fs.writeFileSync(pFile, prompt, 'utf8');
   // 命令行参数只传一行指针：多行文本经 Windows cmd 传递会在换行处截断
-  const pointer = `工单「${title}」。读取并严格执行这个文件里的全部指示（Worker 工作包）：${pFile}`;
+  const pointer = briefFile
+    ? `工单「${title}」。先读结构化工单 JSON：${briefFile}。执行及回写说明：${pFile}`
+    : `工单「${title}」。读取并严格执行这个文件里的全部指示（Worker 工作包）：${pFile}`;
   const vars = {
     cwd: wt.cwd, team: td, gitdir: wt.gitdir, prompt: pointer, promptFile: pFile,
     model: model?.id || hostCfg.model?.id || '',
@@ -174,6 +222,7 @@ export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLa
   const log = path.join(runs, `${workerId}.${host}.log`);
   const viaStdin = legacyStdin || argv.at(-1) === '-';
   const record = { ok: true, host, ticketId, workerId, cwd: wt.cwd, branch: wt.branch, log,
+    ...(briefFile ? { briefFile } : {}),
     model: model?.id || hostCfg.model?.id || '', tier: model?.tier || '', effort: model?.effort || '',
     sessionTitle: { title, via, status: via === 'pm' ? 'pm-only' : dryRun ? 'planned' : 'requested' },
     command: argv.map((a) => (a === pointer ? '<prompt>' : a)) };

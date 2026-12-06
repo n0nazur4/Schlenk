@@ -7,7 +7,7 @@
  * "请新开 Worker 会话粘贴" next step when spawn is unavailable.
  */
 import { routeHost, loadHosts, inferTier, selectModel } from './host-router.mjs';
-import { launchWorker, workerSessionTitle } from './host-launch.mjs';
+import { launchWorker, workerSessionTitle, writeWorkerBrief } from './host-launch.mjs';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -18,6 +18,7 @@ import { writeSessionsManifest } from './sessions-from-board.mjs';
 import { materializeSessionPacks, openHosts } from './spawn-hosts.mjs';
 import { takeoverLine } from '../adapters/aipet/handoff.mjs';
 
+const teamCli = fileURLToPath(new URL('../bin/team.mjs', import.meta.url));
 const PASTE_HOSTS = new Set(['codex', 'chatgpt', 'zcode', 'generic', 'claude']);
 
 function nowIso() {
@@ -264,12 +265,12 @@ export function dispatchTicket(repo, td, opts = {}) {
     summary: `Worker「${sessionLabel}」已派往 ${host}`.slice(0, 200),
   });
 
+  const brief = { ticket: assigned, writeSet: node.writeSet || [] };
   let launch = null;
   let headless = null;
   const canNativeOpen = host === 'cursor' || host === 'dsh' || host === 'both';
   if (opts.launch) {
     // 无界面拉起：独立工作树 + 宿主 headless CLI 后台执行，不需要人去开会话
-    const teamCli = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'team.mjs');
     const codeRepo = opts.codeRepo || repo;
     headless = launchWorker({
       host,
@@ -279,6 +280,7 @@ export function dispatchTicket(repo, td, opts = {}) {
       workerId,
       sessionLabel: assigned.assignment.sessionLabel,
       promptFile,
+      brief,
       td,
       codeRepo,
       teamCli,
@@ -304,6 +306,9 @@ export function dispatchTicket(repo, td, opts = {}) {
     };
   }
 
+  const briefFile = headless?.briefFile || writeWorkerBrief({
+    ...brief, td, host, cwd: repo, promptFile, teamCli,
+  });
   const handoff = writeTicketHandoff({
     repo,
     host,
@@ -342,6 +347,7 @@ export function dispatchTicket(repo, td, opts = {}) {
       sessionLabel,
       nodeId: workerId,
       promptFile,
+      briefFile,
       dshSlot: pack?.dshSlot || null,
       cursorWorkspace: pack?.cursorWorkspace || null,
     },
@@ -370,6 +376,10 @@ export function dispatchTicket(repo, td, opts = {}) {
   return proof;
 }
 
+function workerWriteSet(td, ticket) {
+  return loadBoard(td).nodes.find((node) => node.id === ticket.assignment?.workerId)?.writeSet || [];
+}
+
 /**
  * 改派：把工单交给下一个可用宿主（排除历史上用过的宿主），复用原 Ticket。
  * Worker 回写额度失败（403 / 额度不足）时由 ticket report 自动调用。
@@ -391,6 +401,7 @@ export function rerouteTicket(repo, td, { ticketId, exclude = [], dryRun = false
     reuseTicket: t,
     worker: `${t.assignment?.workerId || 'w-' + t.id}-r${tried.length}`,
     session: t.assignment?.sessionLabel || t.title,
+    paths: workerWriteSet(td, t),
     dryRun,
     spawn,
     quota,
@@ -411,14 +422,14 @@ export function relaunchTicket(repo, td, { ticketId, dryRun = false } = {}) {
   const host = t.assignment.host || (t.hostHistory || []).at(-1);
   const workerId = t.assignment.workerId;
   const promptFile = path.join(td, 'dsh-open', `${workerId}.md`);
-  const teamCli = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'team.mjs');
   const hostCfg = loadHosts(td).hosts[host] || {};
+  const writeSet = workerWriteSet(td, t);
   const tierInfo = inferTier({ text: `${t.title} ${t.goal || ''}`, paths: [] });
   const model = selectModel(hostCfg, t.assignment.tier || tierInfo.tier);
   const codeRepo = t.launch?.codeRepo || repo;
   const res = launchWorker({
     host, hostCfg, model, ticketId, workerId, sessionLabel: t.assignment.sessionLabel || t.title, promptFile, td,
-    codeRepo, teamCli, dryRun, links: loadHosts(td).worktreeLinks || [],
+    brief: { ticket: t, writeSet }, codeRepo, teamCli, dryRun, links: loadHosts(td).worktreeLinks || [],
   });
   if (!dryRun) saveHeadlessLaunch(td, ticketId, codeRepo, res);
   reportTicket(td, { ticketId, kind: 'note', summary: `relaunch ${host} in ${res.cwd || '?'}`.slice(0, 200) });
