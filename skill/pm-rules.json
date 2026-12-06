@@ -10,6 +10,7 @@
   "commands": {
     "init": "team init",
     "status": "team status --json",
+    "statusBrief": "team status --brief --json",
     "ticketTitles": "team ticket list",
     "intake": "team intake --goal <目标> --accept <验收条件>",
     "feasibility": "team decide feasibility [--verdict do|narrow|dont]",
@@ -27,6 +28,7 @@
     "start": "在目标仓库查询 status；只有新项目尚无控制面时才 init。续接沿用已有计划和任务。",
     "newGoal": ["intake", "feasibility", "scan", "plan", "confirm", "dispatch"],
     "progressSource": ["board", "modules", "writebacks", "personQueue"],
+    "progress": "日常问进度先读 statusBrief。需要完整记录、核对证据或处理摘要中省略的事项时，按相关标题或 ID 查询，必要时读完整 status。",
     "dispatch": "优先用宿主后台 CLI 派工（支持时加 --host auto --launch）。",
     "review": "按验收标准核对证据；缺口派 Worker 补齐。验收 reached 后用 land 跑既有合入门禁，再交付。",
     "manualDispatch": "宿主需要人工打开 Worker 会话时，用派工结果的 humanNext 或 PROMPT 路径说明从哪里开、复制什么。只有宿主或 Worker 回报证实启动后才说已开工。",

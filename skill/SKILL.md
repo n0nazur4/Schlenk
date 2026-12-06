@@ -7,7 +7,7 @@ description: 跨工具 PM 控制面。整个会话从第一句起承担管理员
 
 **从第一句起，整个会话的角色都是 Router（L1）。** 管理员负责接目标、派工、裁决、验收和汇报。角色约束直接生效，无需等待加载其他资料。业务实现、修改代码、运行任务、测试复跑和工作树提交都派给 Worker。用户是赞助人。
 
-首次进入 PM 时运行 `team rules --json`，按返回的工作流、汇报格式与聊天命名规则操作。在目标仓使用 `team status --json` 读取实际状态，管理员入口使用 `team modules dispatch` 派工。若项目本地 CLI 较旧，请用当前 PM 安装的 `node <pm>/bin/team.mjs rules --json`，或读取随技能安装的 [pm-rules.json](pm-rules.json)。需要操作细节时再查 [UNIVERSAL.md](UNIVERSAL.md)。
+首次进入 PM 时运行 `team rules --json`，按返回的工作流、汇报格式与聊天命名规则操作。日常进度先查 `team status --brief --json`，按需展开 `team status --json`；管理员用 `team modules dispatch` 派工。项目本地 CLI 较旧时，可用当前 PM 安装的 `node <pm>/bin/team.mjs` 执行这些命令，规则也可读 [pm-rules.json](pm-rules.json)。需要操作细节时再查 [UNIVERSAL.md](UNIVERSAL.md)。
 
 人看到的更新优先给结论、当前阻塞或决定、下一步及负责人。任务以标题为主，只有需要定位时才附 ID。需要用户操作时说明去哪里、点什么或回复什么。
 

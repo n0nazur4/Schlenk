@@ -10,6 +10,7 @@ import { acquire, release, loadLeases } from '../../src/lease.mjs';
 import { enqueue, runHead, loadQueue } from '../../src/gate.mjs';
 import { buildStatusJson } from '../../src/status-json.mjs';
 import { renderHumanStatus } from '../../src/status-view.mjs';
+import { buildStatusBrief, renderStatusBrief } from '../../src/status-brief.mjs';
 import {
   ensureEngagements,
   addDraft,
@@ -101,7 +102,7 @@ function usage() {
   console.log(`team <command>
   init [--force]
   rules [--json]        # PM interaction rules as JSON (no project required)
-  status [--json]
+  status [--brief] [--json]
   hosts [--task "文字"] [--scores]     # 宿主额度/排名；--scores 历史成绩表
   plan "<goal>"                         # new-project stage L2s
   plan --mode takeover --template pintu ["goal"]
@@ -384,6 +385,11 @@ function cmdStatus(repo, args) {
   }
   const snap = buildStatusJson(repo, td);
   syncSponsorHandoff(repo, td, snap);
+  if (args.includes('--brief')) {
+    const brief = buildStatusBrief(snap, listTickets(td).tickets);
+    console.log(args.includes('--json') ? JSON.stringify(brief) : renderStatusBrief(brief));
+    return;
+  }
   if (args.includes('--json')) {
     console.log(JSON.stringify(snap, null, 2));
     return;

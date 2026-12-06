@@ -10,7 +10,7 @@
 - Codex 桌面输入框选 `@pm`，再给出目标或路径。
 - Cursor、Claude、DSH 和 Zcode 输入 `/pm 接管这个项目：<目标或路径>`。
 
-新会话读取 [PM 技能](skill/SKILL.md)。在目标项目目录运行 `team status` 查看状态，或运行 `team status --json` 获取结构化数据。没有全局 `team` 时，使用 `node <project-team-pm 路径>/bin/team.mjs`。
+新会话读取 [PM 技能](skill/SKILL.md)。在目标项目运行 `team status --brief` 查看项目进度和待处理事项。Agent 用 `team status --brief --json` 获取同一摘要，`team status` 和 `team status --json` 提供详情。没有全局 `team` 时，使用 `node <project-team-pm 路径>/bin/team.mjs`。
 
 ## 自动化与维护
 
