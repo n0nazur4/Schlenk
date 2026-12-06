@@ -370,6 +370,7 @@ export function dispatchModules(repo, td, opts = {}) {
       sessionLabel: proof.worker.sessionLabel,
       workerId: proof.worker.id,
       promptFile: proof.worker.promptFile,
+      briefFile: proof.worker.briefFile,
       humanNext: proof.humanNext,
       host: proof.host,
       routing: proof.routing ? proof.routing.reason : undefined,
