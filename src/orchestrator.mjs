@@ -5,6 +5,7 @@
  * The Router does not implement, and does not ingest worker logs or diffs.
  */
 import fs from 'node:fs';
+import { deliverableReadPath } from './aoci-context.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -344,6 +345,7 @@ export function dispatchModules(repo, td, opts = {}) {
     const proof = dispatchTicket(repo, td, {
       title: mod.title,
       goal: clipOneLine(mod.deliverable || charter.goal, 200),
+      readPath: deliverableReadPath(mod.deliverable),
       worker: mod.workerId || `w-${mod.id}`,
       session: mod.title,
       host: opts.host || 'generic',

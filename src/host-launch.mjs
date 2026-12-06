@@ -16,6 +16,7 @@ import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { clipOneLine } from './writeback.mjs';
+import { readAociCodeContext } from './aoci-context.mjs';
 
 const windowsBackground = fileURLToPath(new URL('./windows-background.mjs', import.meta.url));
 
@@ -104,16 +105,37 @@ export function ensureWorktree(codeRepo, workerId, base = 'HEAD', links = []) {
   return { ok: true, cwd: dir, branch, gitdir: path.resolve(root, gitdir), linked };
 }
 
+function checkoutCodeContext(cwd, writeSet, readPath) {
+  try {
+    const top = git(cwd, ['rev-parse', '--show-toplevel']);
+    if (!top.ok) return null;
+    const root = fs.realpathSync.native(cwd);
+    if (fs.realpathSync.native(top.out) !== root) return null;
+    return readAociCodeContext(root, writeSet, readPath);
+  } catch {
+    return null;
+  }
+}
+
+export function workerBriefPath(td, ticket) {
+  const key = createHash('sha256')
+    .update(JSON.stringify([ticket.id, ticket.assignment.workerId])).digest('hex').slice(0, 20);
+  return path.join(td, 'dsh-open', 'worker-' + key + '.json');
+}
+
 export function writeWorkerBrief({ td, ticket, host, writeSet, cwd, branch, promptFile, teamCli }) {
   const { id, title, goal, assignment } = ticket;
-  const key = createHash('sha256').update(JSON.stringify([id, assignment.workerId])).digest('hex').slice(0, 20);
-  const briefFile = path.join(td, 'dsh-open', `worker-${key}.json`);
+  const briefFile = workerBriefPath(td, ticket);
   const goalSummary = clipOneLine(goal);
+  const currentBranch = git(cwd, ['branch', '--show-current']).out || null;
+  const codeContext = (writeSet?.length || ticket.readPath) && (!branch || branch === currentBranch)
+    ? checkoutCodeContext(cwd, writeSet, ticket.readPath) : null;
   const brief = {
     schemaVersion: 1,
     ticket: { id, title, goal: goalSummary, goalHasDetails: Boolean(goal && goal.trim() !== goalSummary) },
     assignment: { workerId: assignment.workerId, sessionLabel: assignment.sessionLabel, host },
-    workspace: { cwd, branch: branch ?? (git(cwd, ['branch', '--show-current']).out || null), writeSet },
+    workspace: { cwd, branch: branch ?? currentBranch, writeSet },
+    ...(codeContext ? { codeContext } : {}),
     report: {
       cwd: path.dirname(td),
       command: ['node', teamCli, 'ticket', 'report', '--id', id],

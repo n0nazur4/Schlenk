@@ -7,7 +7,7 @@
  * "请新开 Worker 会话粘贴" next step when spawn is unavailable.
  */
 import { routeHost, loadHosts, inferTier, selectModel } from './host-router.mjs';
-import { launchWorker, workerSessionTitle, writeWorkerBrief } from './host-launch.mjs';
+import { launchWorker, workerBriefPath, workerSessionTitle, writeWorkerBrief } from './host-launch.mjs';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -46,10 +46,11 @@ function sanitizeId(name) {
     .slice(0, 48) || 'worker';
 }
 
-function workerPromptHint({ ticketId, title, goal, sessionLabel }) {
+function workerPromptHint({ ticketId, title, goal, sessionLabel, briefFile }) {
   return [
     `你是命名 Worker 会话「${sessionLabel}」（非 Router）。`,
     `已分派 Ticket ${ticketId}：${title}`,
+    `先读取结构化工单 JSON：${briefFile}`,
     goal ? `目标/验收：${goal}` : '',
     '第一步：team status --json；只在租约路径内改文件并 report。',
     '不要 push，不要合 main。提交信息由管理员收口。',
@@ -127,6 +128,7 @@ function writeTicketHandoff({ repo, host, ticket, workerId, sessionLabel, prompt
  *   host?: string,
  *   parent?: string,
  *   paths?: string[],
+ *   readPath?: string,
  *   ticketId?: string,
  *   dryRun?: boolean,
  *   spawn?: boolean,
@@ -177,6 +179,7 @@ export function dispatchTicket(repo, td, opts = {}) {
       goal: opts.goal || '',
       id: opts.ticketId,
       mandate: 'router-dispatch',
+      readPath: opts.readPath,
     });
 
   const board = loadBoard(td);
@@ -229,6 +232,7 @@ export function dispatchTicket(repo, td, opts = {}) {
     title: ticket.title,
     goal: ticket.goal,
     sessionLabel,
+    briefFile: workerBriefPath(td, assigned),
   });
 
   const registry = materializeSessionPacks(
@@ -289,12 +293,17 @@ export function dispatchTicket(repo, td, opts = {}) {
     });
     saveHeadlessLaunch(td, ticket.id, codeRepo, headless);
     launch = { skipped: !headless.ok, reason: headless.ok ? 'headless' : headless.reason, host };
-  } else if (doSpawn && canNativeOpen) {
+  }
+
+  const briefFile = headless?.briefFile || writeWorkerBrief({
+    ...brief, td, host, cwd: repo, promptFile, teamCli,
+  });
+  if (!opts.launch && doSpawn && canNativeOpen) {
     launch = openHosts(repo, registry, {
       host: host === 'both' ? 'both' : host,
       spawn: true,
     });
-  } else {
+  } else if (!opts.launch) {
     launch = {
       skipped: true,
       reason: dryRun
@@ -305,10 +314,6 @@ export function dispatchTicket(repo, td, opts = {}) {
       host,
     };
   }
-
-  const briefFile = headless?.briefFile || writeWorkerBrief({
-    ...brief, td, host, cwd: repo, promptFile, teamCli,
-  });
   const handoff = writeTicketHandoff({
     repo,
     host,
