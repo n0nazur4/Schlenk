@@ -52,6 +52,43 @@ function fixture(snapshots, prefix = 'team-host-router-') {
   return { dir, env };
 }
 
+function writeAociFixture(dir, role) {
+  fs.writeFileSync(path.join(dir, 'aoci.txt'), [
+    '#AOCI-ROOT-MANIFEST: 1',
+    '#Format-Version: cognition-volumes/v1',
+    '#Volume: id=code kind=code path=aoci.code.txt format=object-fras-v2 depends=- state=enabled',
+  ].join('\n'));
+  fs.writeFileSync(path.join(dir, 'aoci.code.txt'), [
+    '#AOCI-CODE-VOLUME: 1', '===/<repository>/===',
+    'a.txt[IU7T]: F:' + role + ' | R:- | A:- | S:-',
+    'future.txt[IU8T]: F:文件已过时 | R:- | A:- | S:-',
+  ].join('\n'));
+}
+
+test('CLI：modules plan 的单个现有交付文件可提供只读 AOCI 背景', (t) => {
+  const { dir, env } = fixture(healthySnapshots());
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.rmSync(path.join(dir, '.git'), { recursive: true, force: true });
+  assert.equal(spawnSync('git', ['-C', dir, 'init', '-q'], { windowsHide: true }).status, 0);
+  fs.writeFileSync(path.join(dir, 'a.txt'), 'file');
+  writeAociFixture(dir, '当前文件职责');
+  const modules = [['existing', 'a.txt'], ['future', 'future.txt'], ['prose', '修改 a.txt']];
+  for (const [id, deliverable] of modules) {
+    const res = run(dir, ['modules', 'plan', '--id', id, '--title', id, '--deliverable', deliverable], env);
+    assert.equal(res.status, 0, res.stderr);
+  }
+  assert.equal(run(dir, ['decide', 'feasibility', '--verdict', 'do', '--reason', 'ok'], env).status, 0);
+  const res = run(dir, ['modules', 'dispatch', '--host', 'codex'], env);
+  assert.equal(res.status, 0, res.stderr);
+  for (const item of JSON.parse(res.stdout).dispatched) {
+    const brief = JSON.parse(fs.readFileSync(item.briefFile, 'utf8'));
+    assert.deepEqual(brief.workspace.writeSet, []);
+    assert.ok(fs.readFileSync(item.promptFile, 'utf8').includes(item.briefFile));
+    if (item.moduleId === 'existing') assert.deepEqual(brief.codeContext.files.map((file) => file.path), ['a.txt']);
+    else assert.equal(brief.codeContext, undefined);
+  }
+});
+
 test('quotaState：窗口用满判耗尽，过了重置时间的窗口不算', () => {
   const full = quotaState({ ok: true, at: NOW, windows: [{ label: '每日', usedPercent: 100, resetAt: NOW / 1000 + 3600 }] }, cfg, NOW);
   assert.equal(full.state, 'exhausted');
@@ -178,7 +215,8 @@ test('CLI：JSON 工单贯穿实际后台启动、原地重启和 403 改派', a
   git(['config', 'user.email', 't@t']);
   git(['config', 'user.name', 't']);
   fs.writeFileSync(path.join(dir, 'a.txt'), 'x');
-  git(['add', 'a.txt']);
+  writeAociFixture(dir, '初始工作树职责');
+  git(['add', 'a.txt', 'aoci.txt', 'aoci.code.txt']);
   git(['commit', '-q', '-m', 'init']);
 
   const td = path.join(dir, '.team');
@@ -239,11 +277,13 @@ test('CLI：JSON 工单贯穿实际后台启动、原地重启和 403 改派', a
   assert.equal(first.title, session);
   assert.equal(path.normalize(first.cwd), path.normalize(headless.cwd));
   assertBrief(first.brief, proof);
+  assert.equal(first.brief.codeContext.files[0].role, '初始工作树职责');
   assert.ok(first.input.includes(worker.briefFile));
 
   // An older dispatch can lack the JSON file. Relaunch derives it from the existing ticket.
   fs.unlinkSync(worker.briefFile);
   fs.writeFileSync(path.join(headless.cwd, 'a.txt'), 'existing edits');
+  writeAociFixture(headless.cwd, '仅当前工作树索引改动');
   const restart = run(dir, ['ticket', 'relaunch', '--id', ticket.id], launchEnv);
   assert.equal(restart.status, 0, restart.stderr);
   const relaunched = JSON.parse(restart.stdout);
@@ -251,7 +291,10 @@ test('CLI：JSON 工单贯穿实际后台启动、原地重启和 403 改派', a
   assert.equal(relaunched.cwd, headless.cwd);
   assert.deepEqual(relaunched.sessionTitle, headless.sessionTitle);
   assert.equal(fs.readFileSync(path.join(relaunched.cwd, 'a.txt'), 'utf8'), 'existing edits');
-  assert.deepEqual(await waitForHost(headless.log, 2), first);
+  const second = await waitForHost(headless.log, 2);
+  assert.equal(second.brief.codeContext.files[0].role, '仅当前工作树索引改动');
+  assert.equal(second.brief.codeContext.verification, 'advisory');
+  assertBrief(second.brief, proof);
 
   const report = run(dir, ['ticket', 'report', '--id', ticket.id, '--kind', 'blocked',
     '--conclusion', '中断', '--gap', '403 预扣费额度失败'], launchEnv);
@@ -266,6 +309,7 @@ test('CLI：JSON 工单贯穿实际后台启动、原地重启和 403 改派', a
   assert.ok(next.input.includes(rerouted.worker.briefFile));
   assert.equal(path.normalize(next.cwd), path.normalize(rerouted.headless.cwd));
   assertBrief(next.brief, rerouted);
+  assert.equal(next.brief.codeContext.files[0].role, '初始工作树职责');
   const tickets = JSON.parse(fs.readFileSync(path.join(td, 'tickets.json'), 'utf8')).tickets;
   assert.equal(tickets.length, 1);
   assert.equal(tickets[0].launch.sessionTitle.title, session);

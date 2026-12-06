@@ -95,6 +95,7 @@ export function createTicket(td, opts = {}) {
     id,
     title,
     goal: opts.goal || '',
+    ...(opts.readPath ? { readPath: opts.readPath } : {}),
     mandate: opts.mandate || 'sponsor-goal',
     nodeId: opts.nodeId || null,
     status: 'open',
