@@ -48,6 +48,7 @@ import { loadScores, formatScoreTable } from '../../src/host-scores.mjs';
 import { gitLand, gitStatus } from '../../src/git-maint.mjs';
 import { listFlasks, pruneFlasks } from '../../src/flasks.mjs';
 import { drainInbox, peekInbox } from '../../src/inbox.mjs';
+import { waitForLiveWorkers } from '../../src/live-stream.mjs';
 import { digestTicket } from '../../src/writeback.mjs';
 import { syncSponsorHandoff } from '../../src/orchestrator.mjs';
 import {
@@ -170,6 +171,7 @@ function usage() {
   siphon [--host codex|zcode|cursor|dsh|claude|antigravity]                      # Schlenk alias of router handoff
   flasks [list|prune] [--into main] [--dry-run] [--include-external] [--json]    # 集中反应瓶工作树查看与抽真空回收
   inbox [peek|drain] [--force] [--json]                                          # 防冲刷审批屏障与合并回调收件箱
+  wait [--ids w1,w2] [--timeout-sec 600]                                         # 等待后台无头 Worker 完成（防宿主 Job Object 强杀）
 `);
 }
 
@@ -294,6 +296,10 @@ function cmdTicket(repo, args) {
       launch: args.includes('--launch'),
       codeRepo: argVal(args, '--code-repo') || undefined,
     });
+    if (args.includes('--wait') && !args.includes('--dry-run') && proof.mode === 'headless' && proof.worker?.id) {
+      const timeoutSec = Number(argVal(args, '--timeout-sec')) || 600;
+      proof.waited = waitForLiveWorkers(td, { workerIds: [proof.worker.id], timeoutMs: timeoutSec * 1000 });
+    }
     console.log(JSON.stringify(proof, null, 2));
     if (!proof.ok) process.exitCode = 2;
     return;
@@ -306,10 +312,17 @@ function cmdTicket(repo, args) {
       model: argVal(args, '--model') || '',
       routerHost: argVal(args, '--router-host') || '',
     });
+    let waited = null;
+    if (args.includes('--wait') && !args.includes('--dry-run') && r.ok && r.mode === 'headless') {
+      const t = listTickets(td).tickets.find((x) => x.id === argVal(args, '--id'));
+      const wid = t?.assignment?.workerId;
+      const timeoutSec = Number(argVal(args, '--timeout-sec')) || 600;
+      if (wid) waited = waitForLiveWorkers(td, { workerIds: [wid], timeoutMs: timeoutSec * 1000 });
+    }
     console.log(JSON.stringify({
       ok: r.ok, action: r.action, mode: r.mode, host: r.host, model: r.model || '', cwd: r.cwd, log: r.log,
       command: r.command, reason: r.reason, sessionTitle: r.sessionTitle, promptFile: r.promptFile,
-      briefFile: r.briefFile, subagent: r.subagent,
+      briefFile: r.briefFile, subagent: r.subagent, ...(waited ? { waited } : {}),
     }, null, 2));
     if (!r.ok) process.exitCode = 2;
     return;
@@ -884,7 +897,8 @@ function cmdModules(repo, args) {
     return;
   }
   if (sub === 'dispatch') {
-    console.log(JSON.stringify(dispatchModules(repo, teamDir(repo), {
+    const td = teamDir(repo);
+    const out = dispatchModules(repo, td, {
       host: argVal(args, '--host') || 'generic',
       routerHost: argVal(args, '--router-host') || undefined,
       mode: argVal(args, '--mode') || '',
@@ -897,7 +911,15 @@ function cmdModules(repo, args) {
       ids: (argVal(args, '--ids') || '').split(',').map((s) => s.trim()).filter(Boolean),
       force: args.includes('--force'),
       managerSessionId: process.env.CODEX_THREAD_ID,
-    }), null, 2));
+    });
+    if (args.includes('--wait') && !args.includes('--dry-run')) {
+      const headlessIds = (out.dispatched || []).filter((d) => d.mode === 'headless' && d.workerId).map((d) => d.workerId);
+      if (headlessIds.length) {
+        const timeoutSec = Number(argVal(args, '--timeout-sec')) || 600;
+        out.waited = waitForLiveWorkers(td, { workerIds: headlessIds, timeoutMs: timeoutSec * 1000 });
+      }
+    }
+    console.log(JSON.stringify(out, null, 2));
     return;
   }
   if (sub === 'cancel') {
@@ -1203,6 +1225,17 @@ function main() {
     if (cmd === 'distill') return cmdGit(repo, ['land', ...args.slice(1)]);
     if (cmd === 'flasks' || cmd === 'wt') return cmdFlasks(repo, args.slice(1));
     if (cmd === 'inbox') return cmdInbox(repo, args.slice(1));
+    if (cmd === 'wait') {
+      const td = requireTeam(repo);
+      if (!td) return;
+      const rest = args.slice(1);
+      const ids = (argVal(rest, '--ids') || '').split(',').map((s) => s.trim()).filter(Boolean);
+      const timeoutSec = Number(argVal(rest, '--timeout-sec')) || 600;
+      const res = waitForLiveWorkers(td, { workerIds: ids.length ? ids : null, timeoutMs: timeoutSec * 1000 });
+      console.log(JSON.stringify(res, null, 2));
+      if (!res.ok) process.exitCode = 1;
+      return;
+    }
     usage();
     process.exitCode = 1;
   } catch (e) {

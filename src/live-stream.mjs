@@ -7,8 +7,9 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { atomicWriteJson, isProcessAlive, withStoreLock } from './store-lock.mjs';
+import { atomicWriteJson, isProcessAlive, sleepSync, withStoreLock } from './store-lock.mjs';
 import { clipOneLine } from './writeback.mjs';
+import { loadTickets, reportTicket } from './router.mjs';
 
 export function liveWorkersPath(td) {
   return path.join(td, 'runs', 'live-workers.json');
@@ -127,4 +128,117 @@ export function isLiveWorkerRunning(entry) {
   if (entry.childPid && isProcessAlive(entry.childPid)) return true;
   if (entry.supervisorPid && isProcessAlive(entry.supervisorPid)) return true;
   return false;
+}
+
+/**
+ * Reap workers whose supervisor was hard-killed externally (e.g., Windows `KILL_ON_JOB_CLOSE`
+ * when an AI Harness closes a short-lived shell tool call before detached workers finish).
+ */
+export function reapKilledWorkers(td, { graceMs = 1500 } = {}) {
+  if (!td || !fs.existsSync(liveWorkersPath(td))) return [];
+  const reaped = [];
+  const now = Date.now();
+  withStoreLock(td, 'live-workers', () => {
+    const store = loadLiveWorkers(td);
+    let dirty = false;
+    for (const [workerId, entry] of Object.entries(store.workers || {})) {
+      if (!entry || entry.state !== 'running') continue;
+      if (now - (Number(entry.startedAt) || 0) < graceMs) continue;
+      if (isLiveWorkerRunning(entry)) continue;
+      entry.state = 'exited';
+      entry.phase = 'killed';
+      entry.exitCode = -9;
+      entry.exitedAt = now;
+      entry.heartbeatAt = now;
+      entry.lastAction = '后台进程被外部强杀（如宿主工具会话 Job Object 关闭）';
+      dirty = true;
+      reaped.push({ ...entry, workerId });
+    }
+    if (dirty) {
+      store.updatedAt = new Date().toISOString();
+      atomicWriteJson(liveWorkersPath(td), store);
+    }
+  });
+
+  if (reaped.length && fs.existsSync(path.join(td, 'tickets.json'))) {
+    const tickets = loadTickets(td).tickets || [];
+    for (const item of reaped) {
+      if (!item.ticketId) continue;
+      const t = tickets.find((x) => x.id === item.ticketId);
+      if (t && ['open', 'assigned', 'working'].includes(t.status)) {
+        try {
+          reportTicket(td, {
+            ticketId: t.id,
+            kind: 'failed',
+            conclusion: '看门狗收割：后台进程被宿主工具 Job Object 强杀退出',
+            gap: '在 AI 宿主工具内派工请加 --wait 保持进程树存活直至完工',
+          });
+        } catch { /* ignore */ }
+      }
+    }
+  }
+  return reaped;
+}
+
+/**
+ * Keep the parent CLI process alive until targeted headless workers finish (preventing
+ * AI Harness Windows Job Objects from prematurely killing detached background workers).
+ */
+export function waitForLiveWorkers(td, { workerIds = null, timeoutMs = 600_000, pollMs = 500 } = {}) {
+  const started = Date.now();
+  const deadline = started + Math.max(1000, Number(timeoutMs) || 600_000);
+  const filterSet = Array.isArray(workerIds) && workerIds.length ? new Set(workerIds) : null;
+
+  // Brief initial grace so newly spawned detached supervisors write their initial live entry
+  sleepSync(Math.min(350, pollMs));
+
+  for (;;) {
+    reapKilledWorkers(td, { graceMs: 2000 });
+    const store = loadLiveWorkers(td).workers || {};
+    const tickets = fs.existsSync(path.join(td, 'tickets.json')) ? (loadTickets(td).tickets || []) : [];
+    const ticketById = new Map(tickets.map((t) => [t.id, t]));
+
+    const entries = Object.values(store).filter((e) => !filterSet || filterSet.has(e.workerId));
+    const stillRunning = entries.filter((e) => isLiveWorkerRunning(e));
+
+    if (stillRunning.length === 0) {
+      // Give supervisor exit handler 250ms to flush final watchdog report if needed
+      sleepSync(250);
+      reapKilledWorkers(td, { graceMs: 500 });
+      const finalStore = loadLiveWorkers(td).workers || {};
+      const finalTickets = fs.existsSync(path.join(td, 'tickets.json')) ? (loadTickets(td).tickets || []) : [];
+      const finalMap = new Map(finalTickets.map((t) => [t.id, t]));
+      const summary = Object.values(finalStore)
+        .filter((e) => !filterSet || filterSet.has(e.workerId))
+        .map((e) => {
+          const t = e.ticketId ? finalMap.get(e.ticketId) : null;
+          return {
+            workerId: e.workerId,
+            ticketId: e.ticketId || null,
+            host: e.host || '',
+            ticketStatus: t?.status || null,
+            phase: e.phase,
+            exitCode: e.exitCode ?? null,
+            tokensUsed: e.tokensUsed ?? null,
+            conclusion: t?.reports?.at(-1)?.conclusion || e.lastAction || '',
+          };
+        });
+      return {
+        ok: true,
+        timedOut: false,
+        elapsedMs: Date.now() - started,
+        workers: summary,
+      };
+    }
+
+    if (Date.now() >= deadline) {
+      return {
+        ok: false,
+        timedOut: true,
+        elapsedMs: Date.now() - started,
+        stillRunning: stillRunning.map((e) => ({ workerId: e.workerId, ticketId: e.ticketId, host: e.host, phase: e.phase, lastAction: e.lastAction })),
+      };
+    }
+    sleepSync(pollMs);
+  }
 }

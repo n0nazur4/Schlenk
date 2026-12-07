@@ -11,6 +11,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { bindModuleBranch } from './git-maint.mjs';
+import { resolveFlaskPath } from './flasks.mjs';
 import { dispatchTicket } from './ticket-dispatch.mjs';
 import { updateCodexModels } from './codex-models.mjs';
 import { PM_WORKER_REL, updateZcodeModels } from './zcode-models.mjs';
@@ -562,18 +563,19 @@ export function decideRequest(td, opts = {}) {
   });
 }
 
-function criterionMet(repo, criterion, metFlags) {
+function criterionMet(repo, criterion, metFlags, extraRoots = []) {
   if (metFlags.some((m) => m && (criterion === m || criterion.includes(m) || m.includes(criterion)))) return true;
   const looksPath = /[\\/]|\.\w+$/.test(criterion);
   if (looksPath) {
+    const roots = [repo, ...extraRoots].filter(Boolean);
+    const existsInAny = (relPath) => roots.some((r) => fs.existsSync(path.join(r, relPath)));
     const rel = criterion.replace(/^\.\//, '');
-    if (fs.existsSync(path.join(repo, rel))) return true;
-    // 交付物常写成「路径 + 路径」或「路径（说明）」：逐个拆开，要求所有像路径的片段都存在。
-    // 只认得出一部分就放行等于没验收，所以这里是「全部存在」而不是「任一存在」。
+    if (existsInAny(rel)) return true;
+    // 交付物常写成「路径 + 路径」或「路径（说明）」：逐个拆开，要求所有像路径的片段都存在（主仓或模块反应瓶工作树内）。
     const parts = splitDeliverable(criterion);
     if (parts.length > 1) {
       const pathLike = parts.filter((p) => /[\\/]|\.\w+$/.test(p));
-      if (pathLike.length && pathLike.every((p) => fs.existsSync(path.join(repo, p.replace(/^\.\//, ''))))) return true;
+      if (pathLike.length && pathLike.every((p) => existsInAny(p.replace(/^\.\//, '')))) return true;
     }
   }
   return false;
@@ -695,6 +697,13 @@ export function decideAccept(repo, td, opts = {}) {
   }
   if (!mod) bad(`没有模块 ${opts.moduleId || ''}`);
   const ticket = ticketForAccept(td, mod, opts);
+  const flaskRoots = [
+    ticket?.execution?.cwd,
+    ticket?.execution?.headless?.cwd,
+    ticket?.execution?.subagent?.cwd,
+    ticket?.launch?.cwd,
+    mod.workerId ? resolveFlaskPath(repo, mod.workerId).cwd : '',
+  ].filter(Boolean);
   const charter = loadCharter(td);
   const criteria = charter.acceptance || [];
   const met = (opts.met || []).map((m) => assertOneLine(m, 'met'));
@@ -707,10 +716,10 @@ export function decideAccept(repo, td, opts = {}) {
   } else if (threshold === 'deliverable-only') {
     // --deliverable 是管理员当场指认的交付路径，优先于建模块时写的标签（标签可能是复合串或说明文字）
     const label = opts.deliverable || mod.deliverable || '';
-    const ok = (label && criterionMet(repo, label, met.length ? met : [label])) || met.includes(label);
+    const ok = (label && criterionMet(repo, label, met.length ? met : [label], flaskRoots)) || met.includes(label);
     if (!ok) unmet = [label || '无交付物'];
   } else if (threshold === 'any-criterion') {
-    const any = criteria.some((c) => criterionMet(repo, c, met));
+    const any = criteria.some((c) => criterionMet(repo, c, met, flaskRoots));
     if (!any) unmet = criteria.length ? [criteria[0]] : ['无验收条目'];
   } else if (!criteria.length) {
     unmet = ['intake 没有验收条目'];

@@ -15,7 +15,7 @@ import {
   nextDecisionId,
   saveModules,
 } from './pm-files.mjs';
-import { enqueueSponsorAsk, reopenTicket } from './router.mjs';
+import { enqueueSponsorAsk, loadTickets, reopenTicket } from './router.mjs';
 import { assertOneLine, clipOneLine } from './writeback.mjs';
 
 /** ahead + behind above this is too far from main for an automatic land. */
@@ -56,7 +56,7 @@ function workPaths(repo) {
   for (const line of String(r.stdout || '').split('\n')) {
     if (line.length < 4) continue;
     const p = porcelainPath(line);
-    if (!p || p === '.team' || p.startsWith('.team/')) continue;
+    if (!p || p === '.team' || p.startsWith('.team/') || p.startsWith('.v2c/') || p.startsWith('.video_agent/')) continue;
     out.push(p);
   }
   return out;
@@ -286,7 +286,26 @@ export function gitLand(repo, td, opts = {}) {
     });
   }
 
-  const source = mod.branch || branchNameFor(mod.id);
+  const primaryBranch = mod.branch || branchNameFor(mod.id);
+  const linkedTicket = mod.ticketId ? (loadTickets(td).tickets || []).find((t) => t.id === mod.ticketId) : null;
+  const activeWorkerId = linkedTicket?.assignment?.workerId || mod.workerId || '';
+  const workerBranch = linkedTicket?.execution?.headless?.branch
+    || linkedTicket?.execution?.subagent?.branch
+    || (activeWorkerId ? branchNameFor(activeWorkerId) : '');
+  const allFlasks = isRepo(repo) ? (listFlasks(repo).flasks || []) : [];
+  // Prefer `workerBranch` (`team/w-<mod>`) when a real flask worktree is attached to it
+  // or when the worker committed onto `team/w-<mod>` ahead of `team/<mod>`.
+  let source = primaryBranch;
+  if (workerBranch && workerBranch !== primaryBranch && isRepo(repo)) {
+    const workerRefExists = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${workerBranch}`]).status === 0;
+    const workerHasFlask = allFlasks.some((f) => f.branch === workerBranch && f.exists);
+    const workerAhead = workerRefExists && git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${primaryBranch}`]).status === 0
+      ? Number(git(repo, ['rev-list', '--count', `${primaryBranch}..${workerBranch}`]).stdout.trim()) > 0
+      : workerRefExists;
+    if (workerHasFlask || workerAhead) {
+      source = workerBranch;
+    }
+  }
   const target = opts.into || 'main';
   const limit = Number.isFinite(Number(opts.maxDiverge)) ? Number(opts.maxDiverge) : DIVERGE_LIMIT;
   const counts = isRepo(repo) ? aheadBehind(repo, target, source) : null;
@@ -361,7 +380,11 @@ export function gitLand(repo, td, opts = {}) {
 
   // Automatic Vacuum GC: once merged cleanly, release path lease and remove clean flask worktree
   release(td, mod.id);
+  if (mod.workerId) release(td, mod.workerId);
   const vacuum = opts.keepFlask ? { removed: false, reason: 'keep-flask' } : vacuumLandedBranch(repo, source);
+  if (!opts.keepFlask && primaryBranch !== source && primaryBranch.startsWith('team/')) {
+    git(repo, ['branch', '-d', primaryBranch]);
+  }
 
   return {
     ok: true,

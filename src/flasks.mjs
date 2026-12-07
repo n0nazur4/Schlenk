@@ -182,7 +182,14 @@ function dirtyWorktreeFiles(wtPath) {
   for (const line of st.out.split(/\r?\n/)) {
     if (line.length < 4) continue;
     const file = line.slice(3).trim().replace(/^"|"$/g, '').replace(/\\/g, '/');
-    if (!file || file === '.team' || file.startsWith('.team/') || file === 'PARALLEL.md') continue;
+    if (
+      !file
+      || file === '.team'
+      || file.startsWith('.team/')
+      || file === 'PARALLEL.md'
+      || file.startsWith('.v2c/')
+      || file.startsWith('.video_agent/')
+    ) continue;
     out.push(file);
   }
   return out;
@@ -217,7 +224,7 @@ export function vacuumLandedBranch(codeRepo, branch, { deleteBranch = true } = {
     if (hit.dirty) {
       return { removed: false, path: hit.path, reason: 'dirty-worktree' };
     }
-    const rm = git(listing.mainRepo, ['worktree', 'remove', hit.path]);
+    const rm = git(listing.mainRepo, ['worktree', 'remove', '--force', hit.path]);
     if (!rm.ok) {
       return { removed: false, path: hit.path, reason: rm.err || 'worktree remove failed' };
     }
@@ -266,9 +273,14 @@ export function pruneFlasks(codeRepo, { into = 'main', dryRun = false, includeEx
       continue;
     }
     if (!dryRun) {
-      const rm = git(mainRepo, ['worktree', 'remove', f.path]);
-      if (!rm.ok) {
-        kept.push({ ...f, reason: `remove-failed: ${rm.err}` });
+      const rm = f.dirty
+        ? git(mainRepo, ['worktree', 'remove', '--force', f.path])
+        : git(mainRepo, ['worktree', 'remove', f.path]);
+      // Note: `f.dirty` here is false for real product files; `--force` is only needed when
+      // ignored harness scratch folders (e.g. `.v2c/`) exist inside an otherwise clean worktree.
+      const rmRes = rm.ok ? rm : git(mainRepo, ['worktree', 'remove', '--force', f.path]);
+      if (!rmRes.ok) {
+        kept.push({ ...f, reason: `remove-failed: ${rmRes.err}` });
         continue;
       }
       if (f.branch && f.branch.startsWith('team/')) {

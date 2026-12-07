@@ -18,6 +18,7 @@ import { decisionSnapshot } from './orchestrator.mjs';
 import { loadHosts, loadQuotaSnapshots, hostModelsView } from './host-router.mjs';
 import { DEFAULT_HEADLESS } from './host-launch.mjs';
 import { peekInbox } from './inbox.mjs';
+import { reapKilledWorkers } from './live-stream.mjs';
 
 /** Board may use draft|pending_integrate; JSON contract is ready|in_progress|blocked|done|cancelled */
 function mapOrgState(state) {
@@ -89,6 +90,7 @@ export function buildTicketSummary(teamDir) {
 }
 
 export function buildStatusJson(repoRoot, teamDir) {
+  reapKilledWorkers(teamDir);
   const board = loadBoard(teamDir);
   const leases = pruneExpired(loadLeases(teamDir));
   const queue = loadQueue(teamDir);

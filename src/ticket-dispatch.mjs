@@ -58,7 +58,9 @@ function saveHeadlessLaunch(td, ticketId, codeRepo, launch) {
 function saveTicketExecution(td, ticketId, execution) {
   return mutateTicket(td, ticketId, (ticket) => {
     ticket.execution = execution;
+    ticket.status = 'assigned';
     if (ticket.assignment) {
+      ticket.assignment.status = 'running';
       ticket.assignment.host = execution.host;
       ticket.assignment.mode = execution.mode;
       if (execution.model) ticket.assignment.model = execution.model;
