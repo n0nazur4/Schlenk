@@ -67,9 +67,35 @@ function saveAskQueue(td, q) {
   return q;
 }
 
-function nextId(store) {
-  const n = store.tickets.length + 1;
-  return `T-${String(n).padStart(3, '0')}`;
+function ticketNum(id) {
+  const m = /^T-(\d+)$/.exec(id || '');
+  return m ? Number(m[1]) : 0;
+}
+
+/** Max T-<n> from legacy desktop-pet board, if present. Missing/invalid → 0. */
+function maxLocalBoardTicketNum(td) {
+  try {
+    const p = path.join(td, 'local', 'board.json');
+    if (!fs.existsSync(p)) return 0;
+    const board = JSON.parse(fs.readFileSync(p, 'utf8'));
+    let max = 0;
+    for (const key of Object.keys(board.tasks || {})) {
+      max = Math.max(max, ticketNum(key));
+    }
+    return max;
+  } catch {
+    return 0;
+  }
+}
+
+/** Next id = max(tickets, local/board.json tasks) + 1 — avoids colliding with legacy board. */
+function nextId(td, store) {
+  let max = 0;
+  for (const t of store.tickets || []) {
+    max = Math.max(max, ticketNum(t.id));
+  }
+  max = Math.max(max, maxLocalBoardTicketNum(td));
+  return `T-${String(max + 1).padStart(3, '0')}`;
 }
 
 /**
@@ -85,7 +111,7 @@ export function createTicket(td, opts = {}) {
     throw err;
   }
   const store = loadTickets(td);
-  const id = opts.id || nextId(store);
+  const id = opts.id || nextId(td, store);
   if (store.tickets.some((t) => t.id === id)) {
     const err = new Error(`ticket already exists: ${id}`);
     err.code = 'TICKET_EXISTS';
