@@ -19,12 +19,27 @@ npm run install:pm
 ## 主路径与外包纪律（必读）
 
 1. **对外主推 Ticket**：`ticket dispatch`（create+assign+物化 Worker）或 `create → assign → report → ask-sponsor`；board `claim/submit` 保留但不双主。`$pm`/`/pm` 会话是 Router，禁令见 UNIVERSAL。
-2. **开窗诚实命名**：`sessions open` / dispatch = **工作包/物化**；Codex/ChatGPT/Zcode 不能真开窗时必须提示「请新开 Worker 会话粘贴」。
+2. **派工默认后台优先**：`--mode auto` 按 `subagent → headless → manual` 选，默认不打开可见窗口或终端。`hosts.json` 顶层 `routerHost` 声明 `nativeSubagent: true` 且额度可用时走原生子智能体；否则后台 CLI；只有在没有可后台宿主时才 `manual` 提示人工新开会话。旧开窗行为只在显式 `--spawn` 时保留；`sessions open` 仍是工作包/物化，不承诺已创建 DSH 子会话。Codex 经 `codex exec` 后台执行，不需要专用窗口。
 3. **外包协调**：
    - 派工：`engage out --live`（HANDOFF 带 host / engageId / BRIEF / takeover）
    - 交回：`handoff in --live --repo .` 或 `engage returned` → 再 `deliver` / `in`
    - 要赞助人拍板时：**Router 汇总后** `ticket ask-sponsor`；接包方与 L3 **禁止直聊赞助人**
 4. **桌宠边界**：只转接 IPC + 读 `status --json`；不写看板、不做第二套 PM。
+
+## 派工执行模式（`--mode`）
+
+`ticket dispatch`、`modules dispatch`、`ticket relaunch`、`ticket reroute` 统一支持 `--mode auto|subagent|headless|manual`，默认 `auto`。
+
+```bash
+team modules dispatch --mode auto
+team ticket dispatch --title "..." --mode headless --router-host dsh --dry-run
+```
+
+- 配置在 `.team/hosts.json`：顶层 `routerHost`（默认空，不自动假设宿主）与每个宿主的 `nativeSubagent`（默认 `false`）。旧文件无需迁移。
+- `routerHost` 宿主声明 `nativeSubagent: true` 且额度/并发允许时，`auto` 选 subagent：只建工作树、brief JSON、提示词；返回值 `subagent: { promptFile, prompt, cwd, briefFile, workerId, ticketId }` 供 Router 用原生子智能体工具启动。
+- 否则选 headless：只考虑有 `headless` 模板或 `DEFAULT_HEADLESS` 默认命令的宿主，后台启动；失败按排名顺延。
+- 没有可后台宿主才 manual，`humanNext` 写明降级原因。
+- `--dry-run` 不落盘、不建工作树、不启动进程；默认不开窗，只有 `--spawn` 保留旧开窗行为。
 
 ## 为什么是"技能 + 项目内 CLI"
 

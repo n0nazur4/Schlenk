@@ -1,7 +1,30 @@
 # 派工选择（routing）
 
-`team ticket dispatch --host auto` / `team modules dispatch --host auto` 的选宿主与模型档规则。
+`team ticket dispatch` / `team modules dispatch` / `ticket relaunch` / `ticket reroute` 的**执行模式**与**宿主/模型档**规则。
 入口：`src/host-router.mjs`；额度采样：`src/quota-history.mjs`；启动参数：`src/host-launch.mjs`。
+
+## 执行模式（--mode，默认 auto）
+
+`auto` 的顺序固定，不打开可见窗口或终端：
+
+1. **subagent**：`hosts.json` 顶层 `routerHost`（或 `--router-host <id>`）指向的宿主 `nativeSubagent: true`、额度未耗尽、本批已派数 < `parallel`。只建工作树、写 brief JSON 与提示词，不启动进程。
+2. **headless**：在配置了 `hosts.<id>.headless` 或 `DEFAULT_HEADLESS` 默认命令的宿主里，沿用下文的打分路由，后台启动；首选失败按排名顺延并记录原因。
+3. **manual**：没有可后台宿主时降级人工，`humanNext` 写明原因。
+
+```json
+{
+  "routerHost": "dsh",
+  "hosts": {
+    "dsh": { "nativeSubagent": true, "parallel": 2 },
+    "codex": { "nativeSubagent": false }
+  }
+}
+```
+
+- `routerHost` 默认空，不自动假设宿主；`nativeSubagent` 默认 `false`；旧 `hosts.json` 自动补默认值。
+- 显式 `--host <id>` 只在该宿主内选；`--host auto|generic` 交给路由。
+- `reroute` 会排除 `hostHistory` 里用过的宿主，仍按 subagent → headless → manual 顺序。
+- `--dry-run` 只计算并返回模式/宿主/理由，不落盘、不建工作树、不启动进程。
 
 ## 决策因子
 
@@ -39,6 +62,8 @@
 
 `hosts.json` 的 `headless` 模板支持 `{model}`、`{effort}`、`{tier}`；缺值时对应的 `-m` / `model_reasoning_effort` 参数会被清掉，不会传空值。
 
+headless 只在同一条 `auto` 链的第 2 步使用；`--mode headless` 或 `--launch` 会强制它。启动前会检查命令是否存在，失败按 `ranking` 顺序换下一个可后台宿主，返回值 `headlessAttempts` 列出每次失败原因。
+
 Codex 默认模板已改为：
 
 - `--ignore-user-config --ephemeral`：跳过用户 config 与 MCP 启动，减少后台启动噪声与等待；
@@ -46,7 +71,7 @@ Codex 默认模板已改为：
 - `-s danger-full-access`：工作树里能写 `.git` 和产物；
 - 末尾 `-`：提示词走 stdin，避免 Windows cmd 截断多行。
 
-DSH 保持 `{prompt}` 传参（避免 stdin 卡住/弹窗），并带 `--permission-mode danger-full-access`。
+Codex 后台直接用 `codex exec`，不需要专用窗口。DSH 保持 `{prompt}` 传参（避免 stdin 卡住/弹窗），并带 `--permission-mode danger-full-access`。
 
 ## 额度历史
 

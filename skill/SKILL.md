@@ -46,15 +46,21 @@ team ticket report --id T-001 --kind ready \
 ## 派工
 
 ```bash
-team modules dispatch --host chatgpt
+team modules dispatch --mode auto
 # 或单张：
 node <pm>/bin/team.mjs ticket dispatch \
   --title "能力切片名" --goal "验收条件" \
   --session "可见会话树里的名字" --worker w-slice \
-  --host chatgpt
+  --mode auto
 ```
 
-宿主不能开窗时，告诉赞助人：`请新开 Worker 会话粘贴` + `humanNext` / PROMPT 路径。然后只盯 status。
+默认 `--mode auto`，按 **subagent → headless → manual** 选择，**默认不开任何可见窗口或终端**：
+
+- `subagent`：`.team/hosts.json` 顶层 `routerHost`（或 `--router-host <id>`）指向的宿主声明 `nativeSubagent: true`，且额度可用、未超出 `parallel`。只建工作树、写结构化工单 JSON 与子智能体提示词文件，不启动任何外部进程。返回值给 `subagent: { promptFile, prompt, cwd, briefFile, workerId, ticketId }` 和 `next`；Router 用自身宿主的原生 subagent 工具按参数启动，不要申请开窗，也不要让赞助人粘贴。
+- `headless`：沿用能力/额度路由，只考虑配置了 headless 命令（或内置默认命令）的宿主，后台启动。首选启动失败（命令不存在、启动器失败、工作树创建失败）时按排名顺延，`headlessAttempts` 列出每次失败原因。
+- `manual`：没有可后台的宿主时才降级人工；`humanNext` 写明降级原因，并按常规写交接文件。
+
+`--mode subagent|headless|manual` 可强制指定；`--router-host <id>` 覆盖 `routerHost`；`--dry-run` 在各模式下都不落盘、不建工作树、不启动进程。旧的开窗行为只在显式 `--spawn` 时保留（`team sessions open` 不变）。`--launch` 等价于 `--mode headless`。
 
 ### 值守条关联（`team link` 未实现）
 
@@ -66,10 +72,11 @@ node <pm>/bin/team.mjs ticket dispatch \
 ## 已知行为（避免踩坑）
 
 - 任何位置带 `-h` / `--help` 只打印用法，**不会**执行 `confirm` / `intake` / `dispatch` 等写操作。
-- `--dry-run` 真正不落盘：跑完把 `.team` 恢复原状，不建工单、不写工作包、不写 `~/.handoff`，只返回派工凭证。
-- 无界面派工（`--launch`）默认给每个 Worker 建 git 工作树；**项目根不是 git 仓库时自动降级**为在项目根目录执行（凭证里 `worktreeFallback: no-git-repo`）。
+- `--dry-run` 真正不落盘：跑完把 `.team` 恢复原状，不建工单、不写工作包、不建工作树、不启动进程、不写 `~/.handoff`，只返回选中的模式与派工凭证。
+- 默认派工不开窗；只有显式 `--spawn` 才走旧的打开 DSH/Cursor 窗口路径。`TEAM_OPEN_DRY=1` 只用于测试/排查：抑制进程与工作树，状态照常落盘。
+- 无界面派工（`headless` / `--launch`）默认给每个 Worker 建 git 工作树；**项目根不是 git 仓库时自动降级**为在项目根目录执行（凭证里 `worktreeFallback: no-git-repo`）。
 - `team modules dispatch` 默认只派依赖已全部 `done` / `canceled` 的模块，被拦下的列在返回的 `blocked` 里；`--ids a,b` 限定范围，`--force` 解除依赖门。
-- 同一工单换宿主重派用 `team ticket reroute --id T-001`；原地重启用 `team ticket relaunch --id T-001`。
+- 同一工单换宿主重派用 `team ticket reroute --id T-001`；subagent 工单原地重启 `team ticket relaunch --id T-001` 会重新返回子智能体启动参数。
 - `team intake` 的 `--accept` 上限 200 字，长说明写进 `.team` 文档。
 
 ## 最小命令表
@@ -126,10 +133,25 @@ node adapters/_install.mjs --skill pm
 - 每次 `team decide accept`（工单有具体宿主时）自动给干活的宿主记一次分：`reached` 记好、`gap` 记差，按工单标题/目标关键词归类（ui / 后端 / 渲染 / 导入 / 打包 / 文档 / 测试），同时记录是否改派、管理员补修 `--fixups N`、派工到回写耗时与日志 token 用量；`--score 1-5` 可手动覆盖。成绩存 `.team/host-scores.json`，`--host auto` 用贝叶斯平滑（样本少时权重低）后的历史分加权，理由里带「历史 ui 类 4/5 次达标」。
 - `team hosts [--task "任务描述"] [--scores]` 查看各宿主当前额度、预估成本与排名；`--scores` 显示宿主×类别成绩表。
 
-### 无界面自动开工（--launch）
+### 派工执行模式（--mode）
 
-`team ticket dispatch … --host auto --launch [--code-repo <代码仓>]` / `team modules dispatch --host auto --launch`：
-每张工单建独立 git 工作树 `<代码仓>.wt/<worker>`（分支 `team/<worker>`），用宿主 headless CLI 后台执行，日志在 `.team/runs/`。
-默认命令：Codex `codex exec`、Cursor `cursor-agent -p`、Zcode `zcode -p --mode edit`、DSH `dsh --profile headless`、Claude `claude -p`；可在 `.team/hosts.json` 的 `hosts.<id>.headless` 覆盖。
-额度失败自动改派时沿用 `--launch`。验收复跑、补测试和提交由 Worker 执行，管理员用 `team git land` 协调合入。
-已知环境差异。DSH 沙箱在部分目录 ACL 初始化失败。Cursor CLI 需能连 agentn.global.api5.cursor.sh。Zcode `edit` 模式的验收命令派给能执行命令的 Worker。
+`team ticket dispatch` / `team modules dispatch` / `ticket relaunch` / `ticket reroute` 统一支持 `--mode auto|subagent|headless|manual`，默认 `auto`。默认不打开可见窗口或终端。
+
+配置在 `.team/hosts.json`：
+
+```json
+{
+  "routerHost": "dsh",
+  "hosts": {
+    "dsh": { "nativeSubagent": true, "headless": ["dsh", "--profile", "headless", "{prompt}"] },
+    "codex": { "nativeSubagent": false, "headless": ["codex", "exec", "-"] }
+  }
+}
+```
+
+- 顶层 `routerHost` 默认空，不自动假设宿主；`nativeSubagent` 默认 `false`。旧 `hosts.json` 不需要迁移，缺的字段按默认值补齐。
+- 只有 `routerHost` 宿主声明 `nativeSubagent: true` 且额度可用、`parallel` 未满时才选 subagent；Router 用宿主原生子智能体工具启动。
+- `headless` 只考虑有 `hosts.<id>.headless` 或内置默认命令的宿主；失败时按排名自动顺延。默认命令：Codex `codex exec`、Cursor `cursor-agent -p`、Zcode `zcode -p --mode edit`、DSH `dsh --profile headless`、Claude `claude -p`。
+- Codex 直接经 `codex exec` 后台执行，不需要专用窗口：默认模板带 `--ignore-user-config --ephemeral`，提示词走 stdin。
+- 工单把宿主与执行模式记在 `assignment.host` / `assignment.mode` 和 `execution: { mode, host, promptFile, briefFile, cwd }`；`team status --json` 的 `dispatch` 显示 `routerHost` 与可用 subagent 宿主。
+- 额度失败自动改派时沿用同一顺序：`ticket report` 的 403 / 额度不足会自动 `reroute`。验收复跑、补测试和提交由 Worker 执行，管理员用 `team git land` 协调合入。

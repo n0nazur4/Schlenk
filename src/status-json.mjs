@@ -15,6 +15,7 @@ import {
   rollupParent,
 } from './pm-files.mjs';
 import { decisionSnapshot } from './orchestrator.mjs';
+import { loadHosts } from './host-router.mjs';
 
 /** Board may use draft|pending_integrate; JSON contract is ready|in_progress|blocked|done|cancelled */
 function mapOrgState(state) {
@@ -131,6 +132,9 @@ export function buildStatusJson(repoRoot, teamDir) {
   }
 
   const modules = deriveModules(teamDir);
+  const hostCfg = loadHosts(teamDir);
+  const ticketStore = loadTickets(teamDir);
+  const modeByTicket = new Map((ticketStore.tickets || []).map((t) => [t.id, t.execution?.mode || t.assignment?.mode || '']));
   const parent = {
     id: 'goal',
     parentId: null,
@@ -191,8 +195,16 @@ export function buildStatusJson(repoRoot, teamDir) {
     },
     /** Worker→Router 短回写。没有日志、没有 diff。 */
     writebacks: buildWritebacks(teamDir),
-    workers: buildWorkers(teamDir),
+    workers: buildWorkers(teamDir).map((w) => ({ ...w, mode: modeByTicket.get(w.ticketId) || '' })),
     hosts: buildHostsView(teamDir),
+    /** 派工执行模式默认值：auto / routerHost / 声明 nativeSubagent 的宿主。 */
+    dispatch: {
+      defaultMode: 'auto',
+      routerHost: hostCfg.routerHost || '',
+      nativeSubagentHosts: Object.entries(hostCfg.hosts || {})
+        .filter(([, h]) => h?.nativeSubagent === true)
+        .map(([id]) => id),
+    },
     decision: decisionSnapshot(teamDir),
     /** 长说明在这些路径，不要把正文倒进聊天。 */
     longform,

@@ -41,6 +41,45 @@ export function workerSessionTitle(sessionLabel, fallback) {
   return normalize(sessionLabel) || normalize(fallback);
 }
 
+/** 宿主是否能后台跑：自定义 headless 模板或内置默认命令。 */
+export function hasHeadlessCommand(hostId, hostCfg = {}) {
+  const command = hostCfg?.headless || DEFAULT_HEADLESS[hostId];
+  return Array.isArray(command) && command.length > 0;
+}
+
+/** 预演/计划路径：不建工作树，只给出将要使用的目录与分支。 */
+export function plannedWorktree(codeRepo, workerId) {
+  if (!codeRepo) return null;
+  return {
+    ok: true,
+    planned: true,
+    cwd: `${path.resolve(codeRepo)}.wt/${workerId}`,
+    branch: `team/${workerId}`,
+    gitdir: '',
+  };
+}
+
+/** 命令是否可执行：先看工作目录下的相对文件，再看绝对/带分隔符路径，最后 where/which。 */
+function commandExists(command, cwd) {
+  if (!command) return false;
+  if (cwd && !path.isAbsolute(command)) {
+    const local = path.resolve(cwd, command);
+    try {
+      if (fs.existsSync(local)) return true;
+    } catch { /* ignore */ }
+  }
+  if (path.isAbsolute(command) || /[\\/]/.test(command)) {
+    try {
+      return fs.existsSync(command);
+    } catch {
+      return false;
+    }
+  }
+  const probe = process.platform === 'win32' ? 'where.exe' : 'which';
+  const r = spawnSync(probe, [command], { encoding: 'utf8', windowsHide: true });
+  return r.status === 0;
+}
+
 function isDirectClaude(host, template) {
   return host === 'claude' && /^claude(?:\.(?:exe|cmd|bat))?$/iu.test(path.win32.basename(template[0]));
 }
@@ -200,26 +239,39 @@ export function workerPrompt({ ticketId, sessionTitle, promptFile, cwd, branch, 
 /**
  * 后台拉起一个 Worker。
  * @param {object} [p.model] 选中的模型档 {id, effort, tier}；用于填 headless 模板的 {model}/{effort}/{tier}
+ * @param {boolean} [p.dryRun] 计划模式：不启动进程、不建工作树，但仍写 brief / prompt（TEAM_OPEN_DRY 用）
+ * @param {boolean} [p.preview] --dry-run 预演：不落盘、不建工作树、不启动进程
  * @returns {{ok:boolean, pid?:number, log?:string, command?:string[], reason?:string, cwd?:string}}
  */
-export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLabel, promptFile, brief, td, codeRepo, teamCli, dryRun = false, links = [], model = null }) {
+export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLabel, promptFile, brief, td, codeRepo, teamCli, dryRun = false, preview = false, links = [], model = null }) {
   const command = hostCfg.headless || DEFAULT_HEADLESS[host];
   const title = workerSessionTitle(sessionLabel, ticketId);
   const notLaunched = { title, status: 'not-launched' };
   if (!command?.length) {
     return { ok: false, reason: `宿主 ${host} 未配置 headless 命令`, sessionTitle: notLaunched };
   }
-  let wt = codeRepo ? ensureWorktree(codeRepo, workerId, 'HEAD', links) : { ok: true, cwd: path.dirname(td), branch: '', gitdir: '' };
+  const planned = dryRun || preview;
+  // --dry-run 预演不建工作树；TEAM_OPEN_DRY 的计划模式在项目根预演，也不建工作树。
+  let wt;
+  if (preview) {
+    wt = plannedWorktree(codeRepo, workerId) || { ok: true, cwd: path.dirname(td), branch: '', gitdir: '' };
+  } else if (dryRun) {
+    wt = { ok: true, cwd: path.dirname(td), branch: '', gitdir: '' };
+  } else {
+    wt = codeRepo ? ensureWorktree(codeRepo, workerId, 'HEAD', links) : { ok: true, cwd: path.dirname(td), branch: '', gitdir: '' };
+  }
   if (!wt.ok && codeRepo && /not a git repo/i.test(String(wt.reason || ''))) {
     // 项目根不是 git 仓库时不建工作树，直接在 .team 的上级目录跑；否则非 git 项目的无界面派工完全不可用。
     wt = { ok: true, cwd: path.dirname(td), branch: '', gitdir: path.dirname(td), fallback: 'no-git-repo' };
   }
   if (!wt.ok) return { ok: false, reason: `工作树创建失败：${wt.reason}`, sessionTitle: notLaunched };
   const runs = path.join(td, 'runs');
-  fs.mkdirSync(runs, { recursive: true });
-  const briefFile = brief ? writeWorkerBrief({
-    ...brief, td, host, cwd: wt.cwd, branch: wt.branch, promptFile, teamCli,
-  }) : null;
+  if (!preview) fs.mkdirSync(runs, { recursive: true });
+  const briefFile = brief
+    ? (preview
+      ? workerBriefPath(td, brief.ticket)
+      : writeWorkerBrief({ ...brief, td, host, cwd: wt.cwd, branch: wt.branch, promptFile, teamCli }))
+    : null;
   const prompt = briefFile
     ? briefPrompt({ ticketId, title, briefFile, promptFile })
     : workerPrompt({
@@ -227,7 +279,7 @@ export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLa
       teamRoot: path.dirname(td), teamCli,
     });
   const pFile = path.join(runs, `${workerId}.prompt.md`);
-  fs.writeFileSync(pFile, prompt, 'utf8');
+  if (!preview) fs.writeFileSync(pFile, prompt, 'utf8');
   // 命令行参数只传一行指针：多行文本经 Windows cmd 传递会在换行处截断
   const pointer = briefFile
     ? `工单「${title}」。先读结构化工单 JSON：${briefFile}。执行及回写说明：${pFile}`
@@ -251,9 +303,13 @@ export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLa
     ...(wt.fallback ? { worktreeFallback: wt.fallback } : {}),
     ...(briefFile ? { briefFile } : {}),
     model: model?.id || hostCfg.model?.id || '', tier: model?.tier || '', effort: model?.effort || '',
-    sessionTitle: { title, via, status: via === 'pm' ? 'pm-only' : dryRun ? 'planned' : 'requested' },
+    sessionTitle: { title, via, status: via === 'pm' ? 'pm-only' : planned ? 'planned' : 'requested' },
     command: argv.map((a) => (a === pointer ? '<prompt>' : a)) };
+  if (preview) return { ...record, preview: true, prompt, dryRun: true };
   if (dryRun) return { ...record, dryRun: true };
+  if (!commandExists(argv[0], wt.cwd)) {
+    return { ...record, ok: false, reason: `命令不存在：${argv[0]}`, sessionTitle: notLaunched };
+  }
 
   if (process.platform === 'win32') {
     // Only the supervisor detaches. The worker and its CLI shims share a hidden console.
@@ -284,4 +340,80 @@ export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLa
     if (typeof input === 'number') fs.closeSync(input);
     fs.closeSync(out);
   }
+}
+
+/** 原生子智能体提示词：指向 brief JSON、工作树、回写命令；不要求开窗或人工粘贴。 */
+export function subagentPrompt({ ticketId, sessionTitle, promptFile, briefFile, cwd, branch, teamRoot, teamCli }) {
+  return [
+    `你是命名 Worker 子智能体（不是 Router），负责工单 ${ticketId}${sessionTitle ? `「${sessionTitle}」` : ''}。`,
+    `先读结构化工单 JSON：${briefFile}`,
+    `Markdown 工作包：${promptFile}`,
+    `代码目录（独立 git 工作树）：${cwd}${branch ? `（分支 ${branch}）` : ''}。只在这里改。`,
+    `完成后在本分支 commit（信息以 "${ticketId}:" 开头）；不要 push / merge / 切分支 / 开可见窗口。`,
+    '只做本工单范围；如果工作树已有未提交改动，那是上一次的进度，先 git status / git diff 看清楚再继续。',
+    `完成或卡住时回写一行：node ${teamCli} ticket report --id ${ticketId} --kind ready|blocked --conclusion "一行(<200字)" --gap "未完成项或空" --deliverable "主要文件"`,
+    '遇到额度/403 也用 --kind blocked 回写（系统自动改派）。',
+    `工程根：${teamRoot}`,
+  ].join('\n');
+}
+
+/**
+ * 原生子智能体模式：只建工作树 + 写 brief JSON + 写提示词文件，不启动任何外部进程。
+ * Router 拿到返回值后在自己的宿主里用 subagent 工具启动。
+ *
+ * @param {boolean} [p.dryRun] 计划模式：不建工作树，但仍写 brief / prompt（TEAM_OPEN_DRY 用）
+ * @param {boolean} [p.preview] --dry-run 预演：不落盘、不建工作树、不启动进程
+ */
+export function launchSubagent({ host, hostCfg = {}, ticketId, workerId, sessionLabel, promptFile, brief, td, codeRepo, teamCli, dryRun = false, preview = false, links = [] }) {
+  const title = workerSessionTitle(sessionLabel, ticketId);
+  const planned = dryRun || preview;
+  let wt;
+  if (preview) {
+    wt = plannedWorktree(codeRepo, workerId) || { ok: true, cwd: path.dirname(td), branch: '', gitdir: '' };
+  } else if (dryRun) {
+    wt = { ok: true, cwd: path.dirname(td), branch: '', gitdir: '' };
+  } else {
+    wt = codeRepo ? ensureWorktree(codeRepo, workerId, 'HEAD', links) : { ok: true, cwd: path.dirname(td), branch: '', gitdir: '' };
+  }
+  if (!wt.ok && codeRepo && /not a git repo/i.test(String(wt.reason || ''))) {
+    wt = { ok: true, cwd: path.dirname(td), branch: '', gitdir: path.dirname(td), fallback: 'no-git-repo' };
+  }
+  if (!wt.ok) return { ok: false, mode: 'subagent', host, reason: `工作树创建失败：${wt.reason}` };
+  const briefFile = brief
+    ? (preview
+      ? workerBriefPath(td, brief.ticket)
+      : writeWorkerBrief({ ...brief, td, host, cwd: wt.cwd, branch: wt.branch, promptFile, teamCli }))
+    : null;
+  const subagentFile = path.join(td, 'runs', `${workerId}.subagent.md`);
+  const prompt = subagentPrompt({
+    ticketId,
+    sessionTitle: title,
+    promptFile,
+    briefFile,
+    cwd: wt.cwd,
+    branch: wt.branch,
+    teamRoot: path.dirname(td),
+    teamCli,
+  });
+  if (!preview) {
+    fs.mkdirSync(path.dirname(subagentFile), { recursive: true });
+    fs.writeFileSync(subagentFile, prompt, 'utf8');
+  }
+  return {
+    ok: true,
+    mode: 'subagent',
+    host,
+    ticketId,
+    workerId,
+    cwd: wt.cwd,
+    branch: wt.branch,
+    briefFile,
+    promptFile: subagentFile,
+    prompt,
+    sessionTitle: workerSessionTitle(sessionLabel, ticketId),
+    ...(wt.fallback ? { worktreeFallback: wt.fallback } : {}),
+    ...(planned ? { planned: true } : {}),
+    ...(preview ? { preview: true } : {}),
+    next: `用宿主原生 subagent 工具启动：cwd=${wt.cwd}，prompt 读取 ${subagentFile}。不要开窗，也不要让赞助人粘贴。`,
+  };
 }

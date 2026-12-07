@@ -29,10 +29,10 @@
     "newGoal": ["intake", "feasibility", "scan", "plan", "confirm", "dispatch"],
     "progressSource": ["board", "modules", "writebacks", "personQueue"],
     "progress": "日常问进度先读 statusBrief。需要完整记录、核对证据或处理摘要中省略的事项时，按相关标题或 ID 查询，必要时读完整 status。",
-    "dispatch": "优先用宿主后台 CLI 派工（支持时加 --host auto --launch）。",
+    "dispatch": "默认用 --mode auto 派工（subagent → headless → manual），后台优先，不开可见窗口。subagent 需要 hosts.json 顶层 routerHost 与宿主 nativeSubagent:true；返回值给出 subagent.promptFile / prompt / cwd，用宿主原生子智能体工具启动。headless 只选有 headless 命令的宿主，失败按排名顺延。只有没有可后台宿主时才人工兜底。旧开窗行为只在显式 --spawn 时使用。",
     "review": "按验收标准核对证据；缺口派 Worker 补齐。验收 reached 后用 land 跑既有合入门禁，再交付。",
     "workerBrief": "启动 Worker 时先让它读取派工结果中的 briefFile（结构化工单）。需要目标细节或旧工单没有 JSON 时读取 promptFile（Markdown 工作包）。",
-    "manualDispatch": "宿主需要人工打开 Worker 会话时，用派工结果的 humanNext 或 PROMPT 路径说明从哪里开、复制什么。只有宿主或 Worker 回报证实启动后才说已开工。",
+    "manualDispatch": "只有 --mode manual 或 auto 降级到 manual 时才提示人工打开 Worker 会话：用 humanNext 或 PROMPT 路径说明宿主、会话名和要复制的工作包，并说明降级原因。subagent/headless 模式下不要说“请新开 Worker 会话粘贴”。只有宿主或 Worker 回报证实启动后才说已开工。",
     "longform": "正文和证据留在 status.longform 指向的文档或 Worker 返回的文件路径。"
   },
   "humanDecision": {

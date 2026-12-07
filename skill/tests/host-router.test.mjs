@@ -155,6 +155,7 @@ test('CLI：ticket dispatch --host auto 写入宿主与理由；回写 403 自�
   assert.equal(d.status, 0, d.stderr);
   const proof = JSON.parse(d.stdout);
   assert.equal(proof.host, 'cursor');
+  assert.equal(proof.mode, 'headless');
   assert.match(proof.routing.reason, /擅长/);
   const pack = fs.readFileSync(proof.worker.promptFile, 'utf8');
   assert.match(pack, /派工理由/);
@@ -162,7 +163,8 @@ test('CLI：ticket dispatch --host auto 写入宿主与理由；回写 403 自�
   assert.equal(brief.ticket.id, proof.ticket.id);
   assert.equal(brief.markdown, proof.worker.promptFile);
   assert.equal(path.normalize(brief.workspace.cwd), dir);
-  assert.equal(proof.handoff.meta.promptPath, proof.worker.promptFile.replaceAll('\\', '/'));
+  assert.equal(proof.handoff, null, 'headless 不需要人工粘贴交接');
+  assert.equal(proof.ticket.execution.mode, 'headless');
   assert.doesNotMatch(JSON.stringify(brief), /派工理由|hostHistory/);
 
   const r = run(dir, ['ticket', 'report', '--id', proof.ticket.id, '--kind', 'blocked',

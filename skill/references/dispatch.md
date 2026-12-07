@@ -14,34 +14,48 @@
 ## 2. 派单命令
 
 ```bash
-node .team/tools/team.mjs dispatch --id T-001
+node <pm>/bin/team.mjs ticket dispatch \
+  --title "切片名" --goal "验收条件" --session "会话名" \
+  --mode auto
+# 或批量
+node <pm>/bin/team.mjs modules dispatch --mode auto
 ```
 
-产物：
+默认 `--mode auto`，按 `subagent → headless → manual` 选择，**默认不开可见窗口或终端**。
+产物：Ticket + 命名 Worker、`.team/dsh-open/<worker>.md` 工作包、`.team/dsh-open/worker-*.json` 结构化工单；headless/subagent 还会建工作树与 `.team/runs/` 提示词。
 
-- 分支 `task/T-001`（基于基线当前 HEAD）
-- 工作树 `<repo>.team-worktrees/T-001`
-- 简报 `.team/local/sessions/T-001.md`（含 token、写集、命令、停止条件）
-- 可直接复制的 prompt
+- `--mode subagent`：仅当 `hosts.json` 的 `routerHost` 宿主声明 `nativeSubagent: true`。只建工作树 + brief JSON + 提示词文件，不启动外部进程；Router 用原生 subagent 工具按返回的 `subagent.promptFile` / `cwd` 启动。
+- `--mode headless`：后台 CLI，默认模板见 `src/host-launch.mjs` 的 `DEFAULT_HEADLESS`；首选启动失败按排名顺延。
+- `--mode manual`：没有可后台宿主才降级人工，`humanNext` 写降级原因。
+- `--dry-run`：不落盘、不建工作树、不启动进程，只返回模式与凭证。
+- `--spawn`：显式保留旧的打开 DSH/Cursor 窗口路径；`team sessions open` 行为不变。
 
 ## 3. 开子会话（并行）
 
-同一 assistant 消息里发多个 `subagent`：
+subagent 模式返回值：
 
-```text
-subagent(
-  description="T-001 core 缓存",
-  cwd="<repo>.team-worktrees/T-001",
-  prompt=<dispatch 打印的 prompt + 简报全文>
-)
+```json
+{
+  "mode": "subagent",
+  "subagent": {
+    "promptFile": "<repo>/.team/runs/<worker>.subagent.md",
+    "prompt": "（完整提示词）",
+    "cwd": "<repo>.wt/<worker>",
+    "briefFile": "<repo>/.team/dsh-open/worker-xxxx.json",
+    "workerId": "w-xxx",
+    "ticketId": "T-001"
+  },
+  "next": "用宿主原生 subagent 工具启动：cwd=…，prompt 读取 …"
+}
 ```
+
+在同一 assistant 消息里发多个 `subagent` 时，`cwd` 用各自返回值，`prompt` 用 `subagent.prompt`（或读 `subagent.promptFile`）。
 
 规则：
 
 - `cwd` 必须是任务工作树；否则子会话会改主检出。
-- prompt 必须包含 token 与"不要改 .team/、不要开子会话、不要扩范围"。
-- 写集重叠的任务不要同时发。
-- 建议同时 ≤ 6 个；工具上限 10，留余量。
+- prompt 里已有 brief JSON 路径、写集、回写命令；不要扩范围、不要再开子会话。
+- 写集重叠的任务不要同时发；`parallel` 与全局并发上限仍要留余量。
 - 不要用 `workflow` 跑实现（不传 `cwd`）；`workflow` 只适合审计/调研/批量读。
 
 ## 4. 记录与续聊
@@ -101,10 +115,26 @@ node .team/tools/team.mjs link T-001 --session <返回的 agent id>
 - Worker 回写含 403 / 额度不足 / rate limit 时，`ticket report` 自动改派到未用过的宿主（复用原 Ticket，`--no-reroute` 可关）；手动用 `team ticket reroute --id T-001`。
 - `team hosts [--task "任务描述"]` 查看各宿主当前额度、预估成本与排名。
 
-### 无界面自动开工（--launch）
+### 派工执行模式（--mode）
 
-`team ticket dispatch … --host auto --launch [--code-repo <代码仓>]` / `team modules dispatch --host auto --launch`：
-每张工单建独立 git 工作树 `<代码仓>.wt/<worker>`（分支 `team/<worker>`），用宿主 headless CLI 后台执行，日志在 `.team/runs/`。
-默认命令：Codex `codex exec`、Cursor `cursor-agent -p`、Zcode `zcode -p --mode edit`、DSH `dsh --profile headless`、Claude `claude -p`；可在 `.team/hosts.json` 的 `hosts.<id>.headless` 覆盖。
-额度失败自动改派时沿用 `--launch`。验收复跑、补测试和提交都另派 Worker。管理员只用 `team git land` 收口，不在本会话改代码或跑任务。
-已知环境坑：DSH 沙箱在部分目录 ACL 初始化失败；Cursor CLI 需能连 agentn.global.api5.cursor.sh；Zcode `edit` 模式不能执行命令（测试另派 Worker）。
+所有派工入口（`ticket dispatch`、`modules dispatch`、`ticket relaunch`、`ticket reroute`）统一支持 `--mode auto|subagent|headless|manual`，默认 `auto`。
+
+1. **subagent**：`hosts.json` 顶层 `routerHost`（或 `--router-host <id>`）指向的宿主声明 `nativeSubagent: true`，额度可用、未超出 `parallel`。只建工作树、写 brief JSON 与提示词文件；不启动进程、不写“请新开 Worker 会话粘贴”交接。
+2. **headless**：沿用现有能力/额度路由，只考虑配置了 `hosts.<id>.headless` 或 `DEFAULT_HEADLESS` 默认命令的宿主，后台启动。命令不存在、启动器失败、工作树创建失败时按排名顺延，`headlessAttempts` 返回每次失败原因。
+3. **manual**：没有可后台宿主时才提示人工新开会话；`humanNext` 写明降级原因。
+
+```json
+{
+  "routerHost": "dsh",
+  "hosts": {
+    "dsh": { "nativeSubagent": true, "headless": ["dsh", "--profile", "headless", "{prompt}"] },
+    "codex": { "nativeSubagent": false, "headless": ["codex", "exec", "--ignore-user-config", "--ephemeral", "-C", "{cwd}", "-"] }
+  }
+}
+```
+
+- `routerHost` 默认空，不自动假设宿主；`nativeSubagent` 默认 `false`。旧 `hosts.json` 缺字段时按默认值补齐。
+- Codex 走 `codex exec` 后台执行，不需要专用窗口；提示词走 stdin 避免 Windows cmd 截断。
+- 工单记录 `assignment.host` / `assignment.mode` 与 `execution`；`team status --json` 的 `dispatch` 字段给出 `routerHost` 与 `nativeSubagentHosts`。
+- `relaunch` 对 subagent 工单重新返回 `subagent` 启动参数；`reroute`（额度失败自动改派）沿用同一选择顺序并排除用过的宿主。
+- `--dry-run` 在所有模式下都不落盘、不建工作树、不启动进程；只有显式 `--spawn` 才走旧开窗路径。
