@@ -1,5 +1,14 @@
 # 发布记录
 
+## 0.4.0 — Schlenk（施兰克双排管升级版）
+
+- **品牌升级为 Schlenk**：新增 `schlenk` / `slk` CLI 主入口与实验室概念子命令（`flasks` 反应瓶管理、`distill` 精馏合入、`siphon` 虹吸换届、`inbox` 回调收件箱），同时 100% 保留 `team` / `bin/team.mjs` 与 `status --json` 向后兼容 `ToolPerch`。
+- **集中式 `.flasks` 反应瓶工作树与自动抽真空 GC**：统一 `.wt` 与 `.team-worktrees` 到集中式 `.flasks/<项目名>/<反应瓶ID>`（`Active\` 下项目自动收纳至上层 `.flasks\`），支持主仓溯源防套娃、纯 ASCII 分支/目录名，以及 `git land`（`distill`）合入后自动卸载干净工作树与 `flasks prune` 存量清理。
+- **`.team/` 跨进程原子文件锁（`store-lock`）**：为 `tickets.json`、`leases.json`、`decisions.json`、`ask-sponsor.json`、`inbox.json` 提供排他锁、死锁自动破除与 `.tmp` 原子替换，消除多 Worker 并发回写覆盖竞态。
+- **防冲刷审批屏障与回调攒批队列（`inbox`）**：存在未决赞助人审批时自动激活屏障锁死置顶项，同工单多次回写原位合并，空闲或解除屏障后通过 `inbox drain` 单批消费。
+- **进程级看门狗与实时心跳流（`live-workers.json`）**：后台包装器旁路解析 JSONL / stream-json / 文本流维护实时阶段与 Token 心跳，毫秒级 PID 存活探测替代慢速全进程扫描，并在 Worker 崩溃或漏报退出时自动补写兜底报告。
+- **三维路由硬门禁与 Antigravity 宿主接入**：新增 `canRun=false` 命令任务一票否决、`routerHost` 15% 保底额度水位、60 分钟内临期额度套利加权，以及 `antigravity` 宿主适配器。
+
 ## 0.3.1
 
 - 将 PM 命令行和 `pm` 技能作为可独立安装的 GitHub 发行包分发。

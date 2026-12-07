@@ -46,6 +46,8 @@ import { routeHost, isQuotaError, loadHosts } from '../../src/host-router.mjs';
 import { DEFAULT_HEADLESS } from '../../src/host-launch.mjs';
 import { loadScores, formatScoreTable } from '../../src/host-scores.mjs';
 import { gitLand, gitStatus } from '../../src/git-maint.mjs';
+import { listFlasks, pruneFlasks } from '../../src/flasks.mjs';
+import { drainInbox, peekInbox } from '../../src/inbox.mjs';
 import { digestTicket } from '../../src/writeback.mjs';
 import { syncSponsorHandoff } from '../../src/orchestrator.mjs';
 import {
@@ -164,6 +166,10 @@ function usage() {
   deliver pack
   git status
   git land --module <id> [--into main] [--gate cmd] [--message 一行] [--bounce]
+  distill --module <id> [--into main] [--gate cmd] [--message 一行] [--bounce]   # Schlenk alias of git land
+  siphon [--host codex|zcode|cursor|dsh|claude|antigravity]                      # Schlenk alias of router handoff
+  flasks [list|prune] [--into main] [--dry-run] [--include-external] [--json]    # 集中反应瓶工作树查看与抽真空回收
+  inbox [peek|drain] [--force] [--json]                                          # 防冲刷审批屏障与合并回调收件箱
 `);
 }
 
@@ -1027,6 +1033,75 @@ function cmdRouter(repo, args) {
   process.exitCode = 1;
 }
 
+function cmdFlasks(repo, args) {
+  const sub = args[0] && !args[0].startsWith('--') ? args[0] : 'list';
+  if (sub === 'list') {
+    const res = listFlasks(repo);
+    if (args.includes('--json')) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    if (!res.ok) {
+      console.error(res.reason || '非 git 仓库');
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`主仓库：${res.mainRepo}`);
+    console.log(`集中反应瓶架：${res.flasksRoot}`);
+    if (!res.flasks.length) {
+      console.log('当前无挂载的反应瓶工作树。');
+      return;
+    }
+    for (const f of res.flasks) {
+      const flag = !f.exists ? 'missing' : (f.dirty ? `dirty(${f.dirtyCount})` : 'clean');
+      console.log(`  [${f.kind}] ${f.branch} · ${flag} · ${f.path}`);
+    }
+    return;
+  }
+  if (sub === 'prune' || sub === 'clean') {
+    const res = pruneFlasks(repo, {
+      into: argVal(args, '--into') || 'main',
+      dryRun: args.includes('--dry-run'),
+      includeExternal: args.includes('--include-external'),
+    });
+    console.log(JSON.stringify(res, null, 2));
+    if (!res.ok) process.exitCode = 1;
+    return;
+  }
+  console.error('usage: schlenk flasks [list|prune] [--into main] [--dry-run] [--include-external] [--json]');
+  process.exitCode = 1;
+}
+
+function cmdInbox(repo, args) {
+  const td = requireTeam(repo);
+  if (!td) return;
+  const sub = args[0] && !args[0].startsWith('--') ? args[0] : 'peek';
+  const snap = buildStatusJson(repo, td);
+  if (sub === 'peek') {
+    const res = peekInbox(td, { personQueue: snap.personQueue });
+    if (args.includes('--json')) {
+      console.log(JSON.stringify(res, null, 2));
+    } else {
+      if (res.barrier.note) console.log(res.barrier.note);
+      if (!res.items.length) console.log('收件箱为空。');
+      for (const item of res.items) {
+        console.log(`  [${item.kind}] ${item.ticketId} ${item.title} · ${item.conclusion || item.gap}`);
+      }
+    }
+    return;
+  }
+  if (sub === 'drain') {
+    const res = drainInbox(td, {
+      personQueue: snap.personQueue,
+      force: args.includes('--force'),
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+  console.error('usage: schlenk inbox [peek|drain] [--force] [--json]');
+  process.exitCode = 1;
+}
+
 function cmdDeliver(repo, args) {
   const td = teamDir(repo);
   if (!fs.existsSync(td)) {
@@ -1123,7 +1198,11 @@ function main() {
     if (cmd === 'decide') return cmdDecide(repo, args.slice(1));
     if (cmd === 'deliver') return cmdDeliver(repo, args.slice(1));
     if (cmd === 'router') return cmdRouter(repo, args.slice(1));
+    if (cmd === 'siphon') return cmdRouter(repo, ['handoff', ...args.slice(1)]);
     if (cmd === 'git') return cmdGit(repo, args.slice(1));
+    if (cmd === 'distill') return cmdGit(repo, ['land', ...args.slice(1)]);
+    if (cmd === 'flasks' || cmd === 'wt') return cmdFlasks(repo, args.slice(1));
+    if (cmd === 'inbox') return cmdInbox(repo, args.slice(1));
     usage();
     process.exitCode = 1;
   } catch (e) {

@@ -16,6 +16,7 @@ import { setTimeout } from 'node:timers/promises';
 import { quotaState, hostQuota, routeHost, isQuotaError, DEFAULT_HOSTS, inferTier, selectModel } from '../../src/host-router.mjs';
 import { recordSnapshots, loadHistory, burnFor } from '../../src/quota-history.mjs';
 import { launchWorker } from '../../src/host-launch.mjs';
+import { resolveFlasksRoot } from '../../src/flasks.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const cli = path.join(root, 'skill', 'scripts', 'team.mjs');
@@ -30,6 +31,7 @@ function healthySnapshots(at = Date.now()) {
     zhipu: { ok: true, at, windows: [{ label: '每周积分', usedPercent: 10 }] },
     deepseek: { ok: true, at, balance: 80, currency: 'CNY' },
     relay: { ok: true, at, balance: 50, currency: 'USD' },
+    antigravity: { ok: true, at, windows: [{ label: '配额窗口', usedPercent: 10 }] },
   };
 }
 
@@ -207,7 +209,7 @@ test('CLI：team hosts 列出额度来源与排名', () => {
 
 test('CLI：JSON 工单贯穿实际后台启动、原地重启和 403 改派', async (t) => {
   const { dir, env } = fixture(healthySnapshots(), 'team host 工作树 & ');
-  t.after(() => Promise.all([dir, dir + '.wt'].map((target) => fs.promises.rm(target, {
+  t.after(() => Promise.all([dir, resolveFlasksRoot(dir)].map((target) => fs.promises.rm(target, {
     recursive: true, force: true, maxRetries: 10,
   }))));
   const git = (args) => {
@@ -418,7 +420,7 @@ test('routeHost：额度消耗过快（runway 不足）的宿主被降分', () =
   const empty = make();
   const burned = make();
   const snap = { codex: { ok: true, at: NOW, windows: [{ label: '5小时', usedPercent: 90, resetAt: NOW / 1000 + 6 * 3600 }] } };
-  const excl = ['cursor', 'zcode', 'dsh', 'claude'];
+  const excl = ['cursor', 'zcode', 'dsh', 'claude', 'antigravity'];
   const a = routeHost({ td: empty, text: '后台线程修复', exclude: excl, quota: { snapshots: snap }, now: NOW });
   // 预先灌入 2 小时涨 50% 的历史，runway ≈ 0.4h
   recordSnapshots(burned, { codex: { ok: true, at: NOW - 2 * 3600_000, windows: [{ label: '5小时', usedPercent: 40, resetAt: NOW / 1000 + 8 * 3600 }] } }, NOW - 2 * 3600_000);

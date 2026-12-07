@@ -167,7 +167,7 @@ test('routeHost：能力/额度相同时，历史表现好的宿主优先，理�
   const r = routeHost({
     td,
     text: '界面面板',
-    exclude: ['codex', 'cursor', 'zcode', 'dsh', 'claude'],   // 只看本测试的两个宿主
+    exclude: ['codex', 'cursor', 'zcode', 'dsh', 'claude', 'antigravity'],   // 只看本测试的两个宿主
     quota: { snapshots: {} },
   });
   assert.equal(r.ranking.length, 2);

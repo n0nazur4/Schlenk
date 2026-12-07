@@ -10,6 +10,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { assertOneLine, stageForKind } from './writeback.mjs';
+import { atomicWriteJson, withStoreLock } from './store-lock.mjs';
+import { enqueueCallback } from './inbox.mjs';
 
 export const REPORT_KINDS = Object.freeze([
   'progress',
@@ -55,10 +57,20 @@ export function loadTickets(td) {
 }
 
 export function saveTickets(td, store) {
-  fs.mkdirSync(td, { recursive: true });
   store.updatedAt = nowIso();
-  fs.writeFileSync(ticketsPath(td), JSON.stringify(store, null, 2) + '\n', 'utf8');
-  return store;
+  return atomicWriteJson(ticketsPath(td), store);
+}
+
+/** Atomically read-modify-write a single ticket under the `tickets` cross-process lock. */
+export function mutateTicket(td, ticketId, mutator) {
+  return withStoreLock(td, 'tickets', () => {
+    const store = loadTickets(td);
+    const t = store.tickets.find((item) => item.id === ticketId);
+    if (!t) return null;
+    mutator(t, store);
+    saveTickets(td, store);
+    return t;
+  });
 }
 
 function loadAskQueue(td) {
@@ -70,10 +82,8 @@ function loadAskQueue(td) {
 }
 
 function saveAskQueue(td, q) {
-  fs.mkdirSync(td, { recursive: true });
   q.updatedAt = nowIso();
-  fs.writeFileSync(askPath(td), JSON.stringify(q, null, 2) + '\n', 'utf8');
-  return q;
+  return atomicWriteJson(askPath(td), q);
 }
 
 function ticketNum(id) {
@@ -119,29 +129,31 @@ export function createTicket(td, opts = {}) {
     err.code = 'BAD_TICKET';
     throw err;
   }
-  const store = loadTickets(td);
-  const id = opts.id || nextId(td, store);
-  if (store.tickets.some((t) => t.id === id)) {
-    const err = new Error(`ticket already exists: ${id}`);
-    err.code = 'TICKET_EXISTS';
-    throw err;
-  }
-  const ticket = {
-    id,
-    title,
-    goal: opts.goal || '',
-    ...(opts.readPath ? { readPath: opts.readPath } : {}),
-    mandate: opts.mandate || 'sponsor-goal',
-    nodeId: opts.nodeId || null,
-    status: 'open',
-    assignment: null,
-    reports: [],
-    createdAt: nowIso(),
-    updatedAt: nowIso(),
-  };
-  store.tickets.push(ticket);
-  saveTickets(td, store);
-  return ticket;
+  return withStoreLock(td, 'tickets', () => {
+    const store = loadTickets(td);
+    const id = opts.id || nextId(td, store);
+    if (store.tickets.some((t) => t.id === id)) {
+      const err = new Error(`ticket already exists: ${id}`);
+      err.code = 'TICKET_EXISTS';
+      throw err;
+    }
+    const ticket = {
+      id,
+      title,
+      goal: opts.goal || '',
+      ...(opts.readPath ? { readPath: opts.readPath } : {}),
+      mandate: opts.mandate || 'sponsor-goal',
+      nodeId: opts.nodeId || null,
+      status: 'open',
+      assignment: null,
+      reports: [],
+      createdAt: nowIso(),
+      updatedAt: nowIso(),
+    };
+    store.tickets.push(ticket);
+    saveTickets(td, store);
+    return ticket;
+  });
 }
 
 /**
@@ -173,18 +185,20 @@ export function assignTicket(td, { ticketId, workerId, sessionLabel } = {}) {
     err.code = 'BAD_TICKET';
     throw err;
   }
-  const store = loadTickets(td);
-  const t = findTicket(store, ticketId);
-  t.assignment = {
-    workerId,
-    sessionLabel: sessionLabel || workerId,
-    status: 'running',
-    assignedAt: nowIso(),
-  };
-  t.status = 'assigned';
-  t.updatedAt = nowIso();
-  saveTickets(td, store);
-  return t;
+  return withStoreLock(td, 'tickets', () => {
+    const store = loadTickets(td);
+    const t = findTicket(store, ticketId);
+    t.assignment = {
+      workerId,
+      sessionLabel: sessionLabel || workerId,
+      status: 'running',
+      assignedAt: nowIso(),
+    };
+    t.status = 'assigned';
+    t.updatedAt = nowIso();
+    saveTickets(td, store);
+    return t;
+  });
 }
 
 const MAX_REPORTS = 8;
@@ -220,56 +234,76 @@ export function reportTicket(td, {
   const onePath = assertOneLine(deliverable || '', 'deliverable');
   if (attention) assertOneLine(attention, 'attention');
   const oneStage = stageForKind(kind, stage || '');
-  const store = loadTickets(td);
-  const t = findTicket(store, ticketId);
-  const entry = {
-    kind,
-    stage: oneStage,
-    conclusion: oneConclusion,
-    gap: oneGap,
-    deliverable: onePath,
-    summary: oneConclusion,
-    attention: null,
-    at: nowIso(),
-  };
-  t.reports.push(entry);
-  if (t.reports.length > MAX_REPORTS) t.reports.splice(0, t.reports.length - MAX_REPORTS);
-  t.updatedAt = nowIso();
 
-  if (kind === 'ready') t.status = 'ready';
-  else if (kind === 'blocked') t.status = 'blocked';
-  else if (kind === 'failed') t.status = 'failed';
-  else if (kind === 'dropped') t.status = 'ended';
-  else if (kind === 'waiting') t.status = 'waiting';
-  else if (kind === 'done') t.status = 'done';
-  else if (kind === 'progress') t.status = t.assignment ? 'working' : 'open';
-  // 'note': append-only addendum — never clobbers the ticket stage.
+  const result = withStoreLock(td, 'tickets', () => {
+    const store = loadTickets(td);
+    const t = findTicket(store, ticketId);
+    const entry = {
+      kind,
+      stage: oneStage,
+      conclusion: oneConclusion,
+      gap: oneGap,
+      deliverable: onePath,
+      summary: oneConclusion,
+      attention: null,
+      at: nowIso(),
+    };
+    t.reports.push(entry);
+    if (t.reports.length > MAX_REPORTS) t.reports.splice(0, t.reports.length - MAX_REPORTS);
+    t.updatedAt = nowIso();
 
-  saveTickets(td, store);
-  return { ticket: t, report: entry, sponsorInterrupt: false };
+    if (kind === 'ready') t.status = 'ready';
+    else if (kind === 'blocked') t.status = 'blocked';
+    else if (kind === 'failed') t.status = 'failed';
+    else if (kind === 'dropped') t.status = 'ended';
+    else if (kind === 'waiting') t.status = 'waiting';
+    else if (kind === 'done') t.status = 'done';
+    else if (kind === 'progress') t.status = t.assignment ? 'working' : 'open';
+    // 'note': append-only addendum — never clobbers the ticket stage.
+
+    saveTickets(td, store);
+    return { ticket: t, report: entry, sponsorInterrupt: false };
+  });
+
+  if (['ready', 'blocked', 'failed', 'done', 'dropped'].includes(kind)) {
+    enqueueCallback(td, {
+      ticketId: result.ticket.id,
+      title: result.ticket.title,
+      kind,
+      stage: oneStage,
+      conclusion: oneConclusion,
+      gap: oneGap,
+      deliverable: onePath,
+      host: result.ticket.assignment?.host || '',
+      source: 'worker',
+    });
+  }
+  return result;
 }
 
 /** Send a module back to its Worker without opening a second workflow. */
 export function reopenTicket(td, { ticketId, conclusion, gap } = {}) {
-  const store = loadTickets(td);
-  const t = findTicket(store, ticketId);
   const oneConclusion = assertOneLine(conclusion || '', 'conclusion');
   const oneGap = assertOneLine(gap || '', 'gap');
-  t.status = t.assignment ? 'assigned' : 'open';
-  t.reports.push({
-    kind: 'note',
-    stage: 'in-progress',
-    conclusion: oneConclusion,
-    gap: oneGap,
-    deliverable: '',
-    summary: oneConclusion || oneGap,
-    attention: null,
-    at: nowIso(),
+  return withStoreLock(td, 'tickets', () => {
+    const store = loadTickets(td);
+    const t = findTicket(store, ticketId);
+    t.status = t.assignment ? 'assigned' : 'open';
+    t.reports.push({
+      kind: 'note',
+      stage: 'in-progress',
+      conclusion: oneConclusion,
+      gap: oneGap,
+      deliverable: '',
+      summary: oneConclusion || oneGap,
+      attention: null,
+      at: nowIso(),
+    });
+    if (t.reports.length > MAX_REPORTS) t.reports.splice(0, t.reports.length - MAX_REPORTS);
+    t.updatedAt = nowIso();
+    saveTickets(td, store);
+    return t;
   });
-  if (t.reports.length > MAX_REPORTS) t.reports.splice(0, t.reports.length - MAX_REPORTS);
-  t.updatedAt = nowIso();
-  saveTickets(td, store);
-  return t;
 }
 
 /** Explicit sponsor interrupt. Workers cannot call this via ticket report. */
@@ -281,33 +315,38 @@ export function enqueueSponsorAsk(td, {
   moduleId,
   interrupt,
 } = {}) {
-  const q = loadAskQueue(td);
   const one = assertOneLine(question || summary || '', 'question');
-  if (!one) return q;
-  if (decisionId && (q.pending || []).some((p) => p.decisionId === decisionId)) return q;
-  q.pending.push({
-    ticketId: ticketId || decisionId || 'goal',
-    kind: interrupt || 'decision-escalation',
-    interrupt: interrupt || 'decision-escalation',
-    question: one,
-    summary: assertOneLine(summary || one, 'summary'),
-    decisionId: decisionId || null,
-    moduleId: moduleId || null,
-    at: nowIso(),
+  if (!one) return loadAskQueue(td);
+  const oneSummary = assertOneLine(summary || one, 'summary');
+  return withStoreLock(td, 'ask-sponsor', () => {
+    const q = loadAskQueue(td);
+    if (decisionId && (q.pending || []).some((p) => p.decisionId === decisionId)) return q;
+    q.pending.push({
+      ticketId: ticketId || decisionId || 'goal',
+      kind: interrupt || 'decision-escalation',
+      interrupt: interrupt || 'decision-escalation',
+      question: one,
+      summary: oneSummary,
+      decisionId: decisionId || null,
+      moduleId: moduleId || null,
+      at: nowIso(),
+    });
+    saveAskQueue(td, q);
+    return q;
   });
-  saveAskQueue(td, q);
-  return q;
 }
 
 export function dismissSponsorAsk(td, { decisionId, moduleId } = {}) {
-  const q = loadAskQueue(td);
-  q.pending = (q.pending || []).filter((p) => {
-    if (decisionId && p.decisionId === decisionId) return false;
-    if (moduleId && p.moduleId === moduleId && p.interrupt === 'accept-gap') return false;
-    return true;
+  return withStoreLock(td, 'ask-sponsor', () => {
+    const q = loadAskQueue(td);
+    q.pending = (q.pending || []).filter((p) => {
+      if (decisionId && p.decisionId === decisionId) return false;
+      if (moduleId && p.moduleId === moduleId && p.interrupt === 'accept-gap') return false;
+      return true;
+    });
+    saveAskQueue(td, q);
+    return q;
   });
-  saveAskQueue(td, q);
-  return q;
 }
 
 /**
@@ -320,48 +359,50 @@ export function dismissSponsorAsk(td, { decisionId, moduleId } = {}) {
  *   peek: return pending without flushing
  */
 export function askSponsor(td, { flush = true, peek = false } = {}) {
-  const q = loadAskQueue(td);
-  const pending = [...q.pending];
-  if (peek || !flush) {
-    return {
-      action: 'peek',
-      count: pending.length,
-      pending,
-      message:
-        pending.length === 0
-          ? '无待问赞助人事项'
-          : `有 ${pending.length} 项待汇总（未 flush）`,
-    };
-  }
+  return withStoreLock(td, 'ask-sponsor', () => {
+    const q = loadAskQueue(td);
+    const pending = [...q.pending];
+    if (peek || !flush) {
+      return {
+        action: 'peek',
+        count: pending.length,
+        pending,
+        message:
+          pending.length === 0
+            ? '无待问赞助人事项'
+            : `有 ${pending.length} 项待汇总（未 flush）`,
+      };
+    }
 
-  if (pending.length === 0) {
+    if (pending.length === 0) {
+      return {
+        action: 'flush',
+        count: 0,
+        items: [],
+        message: '无待问赞助人事项',
+      };
+    }
+
+    const batch = {
+      flushedAt: nowIso(),
+      count: pending.length,
+      items: pending,
+    };
+    q.flushed.push(batch);
+    q.pending = [];
+    saveAskQueue(td, q);
+
+    const lines = pending.map(
+      (p, i) => `${i + 1}. [${p.ticketId}] ${p.question}${p.summary ? ` — ${p.summary}` : ''}`,
+    );
     return {
       action: 'flush',
-      count: 0,
-      items: [],
-      message: '无待问赞助人事项',
+      count: pending.length,
+      items: pending,
+      batch,
+      message: ['【汇总请赞助人批】', ...lines].join('\n'),
     };
-  }
-
-  const batch = {
-    flushedAt: nowIso(),
-    count: pending.length,
-    items: pending,
-  };
-  q.flushed.push(batch);
-  q.pending = [];
-  saveAskQueue(td, q);
-
-  const lines = pending.map(
-    (p, i) => `${i + 1}. [${p.ticketId}] ${p.question}${p.summary ? ` — ${p.summary}` : ''}`,
-  );
-  return {
-    action: 'flush',
-    count: pending.length,
-    items: pending,
-    batch,
-    message: ['【汇总请赞助人批】', ...lines].join('\n'),
-  };
+  });
 }
 
 /**

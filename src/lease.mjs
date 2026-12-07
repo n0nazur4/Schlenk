@@ -1,6 +1,7 @@
 /** Path leases with TTL — claim before parallel worktrees */
 import fs from 'node:fs';
 import path from 'node:path';
+import { atomicWriteJson, withStoreLock } from './store-lock.mjs';
 
 export function leasesPath(teamDir) {
   return path.join(teamDir, 'leases.json');
@@ -13,8 +14,7 @@ export function loadLeases(teamDir) {
 }
 
 export function saveLeases(teamDir, data) {
-  fs.mkdirSync(teamDir, { recursive: true });
-  fs.writeFileSync(leasesPath(teamDir), JSON.stringify(data, null, 2) + '\n');
+  atomicWriteJson(leasesPath(teamDir), data);
 }
 
 /** Normalize glob to a directory/file prefix for overlap checks */
@@ -66,30 +66,34 @@ export function pruneExpired(data, now = Date.now()) {
 }
 
 export function acquire(teamDir, { ownerId, paths, reason, ttlMs = 30 * 60 * 1000 }) {
-  const data = pruneExpired(loadLeases(teamDir));
-  for (const l of data.leases) {
-    if (l.ownerId === ownerId) continue;
-    if (overlaps(l.paths, paths)) {
-      const err = new Error(`lease conflict with ${l.ownerId}: ${l.reason}`);
-      err.code = 'LEASE_CONFLICT';
-      err.holder = l;
-      throw err;
+  return withStoreLock(teamDir, 'leases', () => {
+    const data = pruneExpired(loadLeases(teamDir));
+    for (const l of data.leases) {
+      if (l.ownerId === ownerId) continue;
+      if (overlaps(l.paths, paths)) {
+        const err = new Error(`lease conflict with ${l.ownerId}: ${l.reason}`);
+        err.code = 'LEASE_CONFLICT';
+        err.holder = l;
+        throw err;
+      }
     }
-  }
-  const lease = {
-    id: `lease-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
-    ownerId,
-    paths: [...paths],
-    reason: reason || '',
-    expiresAt: new Date(Date.now() + ttlMs).toISOString(),
-  };
-  data.leases.push(lease);
-  saveLeases(teamDir, data);
-  return lease;
+    const lease = {
+      id: `lease-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      ownerId,
+      paths: [...paths],
+      reason: reason || '',
+      expiresAt: new Date(Date.now() + ttlMs).toISOString(),
+    };
+    data.leases.push(lease);
+    saveLeases(teamDir, data);
+    return lease;
+  });
 }
 
 export function release(teamDir, ownerId, leaseId) {
-  const data = loadLeases(teamDir);
-  data.leases = data.leases.filter((l) => l.ownerId !== ownerId || (leaseId && l.id !== leaseId));
-  saveLeases(teamDir, data);
+  return withStoreLock(teamDir, 'leases', () => {
+    const data = loadLeases(teamDir);
+    data.leases = data.leases.filter((l) => l.ownerId !== ownerId || (leaseId && l.id !== leaseId));
+    saveLeases(teamDir, data);
+  });
 }

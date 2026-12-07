@@ -56,12 +56,30 @@ export function buildStatusBrief(snapshot, tickets) {
   const attention = Object.fromEntries(Object.entries(pending).map(([key, items]) => [
     key, { items: items.slice(0, maxItems), remaining: Math.max(0, items.length - maxItems) },
   ]));
-  return { schemaVersion: 1, project: snapshot.repo.name, goal, progress, attention };
+  const barrier = snapshot.inbox?.barrier?.active
+    ? {
+      active: true,
+      pinnedCount: snapshot.inbox.barrier.pinnedCount,
+      bufferedCallbacks: snapshot.inbox.barrier.bufferedCount,
+      note: snapshot.inbox.barrier.note,
+    }
+    : null;
+  return {
+    schemaVersion: 1,
+    project: snapshot.repo.name,
+    goal,
+    progress,
+    attention,
+    ...(barrier ? { barrier } : {}),
+  };
 }
 
-export function renderStatusBrief({ goal, progress, attention }) {
+export function renderStatusBrief({ goal, progress, attention, barrier }) {
   const states = Object.entries(stateLabels).filter(([stage]) => progress[stage]);
   const lines = [goal, states.map(([stage, label]) => `${label} ${progress[stage]}`).join(' · ') || '暂无工单'];
+  if (barrier?.active && barrier.bufferedCallbacks > 0) {
+    lines.push(`审批屏障 · ${barrier.note}`);
+  }
   for (const [key, label] of Object.entries(groups)) {
     const { items, remaining } = attention[key];
     for (const { title, note } of items) lines.push(`${label} · ${title}${note && note !== title ? ` · ${note}` : ''}`);

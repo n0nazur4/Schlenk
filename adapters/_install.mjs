@@ -18,7 +18,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const pmRoot = path.resolve(here, '..');
 const skillSrc = path.join(pmRoot, 'skill');
 const DEFAULT_SKILL = 'pm';
-const SKILL_ALIASES = new Set(['pm', 'project-team']);
+const SKILL_ALIASES = new Set(['pm', 'project-team', 'schlenk', 'slk']);
 
 function parseArgs(argv) {
   const out = { _: [] };
@@ -65,6 +65,11 @@ const HOSTS = {
     snippet: 'dsh/AGENTS.snippet.md',
     skillsDir: () => path.join(os.homedir(), '.dsh', 'skills'),
   },
+  antigravity: {
+    file: 'AGENTS.md',
+    snippet: 'antigravity/AGENTS.snippet.md',
+    skillsDir: () => path.join(os.homedir(), '.agents', 'skills'),
+  },
 };
 
 function usage() {
@@ -76,7 +81,7 @@ function usage() {
 function resolveSkillName(raw) {
   if (raw === true || raw === undefined) return DEFAULT_SKILL;
   if (typeof raw === 'string' && SKILL_ALIASES.has(raw)) return raw;
-  console.error(`Unknown skill name: ${raw} (expected pm|project-team)`);
+  console.error(`Unknown skill name: ${raw} (expected pm|project-team|schlenk|slk)`);
   process.exit(2);
 }
 
@@ -88,7 +93,7 @@ function writeSnippet(host, repo) {
   const endMarker = `<!-- project-team-pm:${host}:end -->`;
   const installedRoot = pmRoot.split(path.sep).join('/');
   let snippet = fs.readFileSync(snippetPath, 'utf8')
-    .replace(/[a-z]:\/(?:[^/`\r\n]+\/)*project-team-pm(?=[/`])/gi, () => installedRoot);
+    .replace(/[a-z]:\/(?:[^/`\r\n]+\/)*(?:project-team-pm|schlenk)(?=[/`])/gi, () => installedRoot);
   snippet = `${marker}\n${snippet.trim()}\n${endMarker}\n`;
   let existing = fs.existsSync(target) ? fs.readFileSync(target, 'utf8') : '';
   if (existing.includes(marker)) {

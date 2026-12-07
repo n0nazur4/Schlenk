@@ -16,6 +16,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { DEFAULT_HOSTS, loadHosts, selectModel, findHostModel, hostModelEntries, hostQuota, routeHost } from '../../src/host-router.mjs';
 import { launchWorker, DEFAULT_HEADLESS, modelLaunchVia } from '../../src/host-launch.mjs';
+import { resolveFlasksRoot } from '../../src/flasks.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const cli = path.join(root, 'skill', 'scripts', 'team.mjs');
@@ -59,7 +60,7 @@ const qoderHost = {
 
 function fixture(t, { snapshots = {}, hosts = {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'team-host-models-'));
-  t.after(() => Promise.all([dir, `${dir}.wt`].map((target) => fs.promises.rm(target, {
+  t.after(() => Promise.all([dir, resolveFlasksRoot(dir)].map((target) => fs.promises.rm(target, {
     recursive: true, force: true, maxRetries: 10,
   }))));
   fs.mkdirSync(path.join(dir, '.git'));
@@ -75,6 +76,7 @@ function fixture(t, { snapshots = {}, hosts = {} } = {}) {
       cursor: exhausted({ label: 'Cursor', tags: [], nativeSubagent: false, parallel: 2 }),
       zcode: exhausted({ label: 'Zcode', tags: [], nativeSubagent: false, parallel: 2 }),
       claude: exhausted({ label: 'Claude', tags: [], nativeSubagent: false, parallel: 2 }),
+      antigravity: exhausted({ label: 'Antigravity', tags: [], nativeSubagent: false, parallel: 3 }),
       ...hosts,
     },
   };

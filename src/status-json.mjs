@@ -17,6 +17,7 @@ import {
 import { decisionSnapshot } from './orchestrator.mjs';
 import { loadHosts, loadQuotaSnapshots, hostModelsView } from './host-router.mjs';
 import { DEFAULT_HEADLESS } from './host-launch.mjs';
+import { peekInbox } from './inbox.mjs';
 
 /** Board may use draft|pending_integrate; JSON contract is ready|in_progress|blocked|done|cancelled */
 function mapOrgState(state) {
@@ -213,6 +214,8 @@ export function buildStatusJson(repoRoot, teamDir) {
         .filter(([, h]) => h?.nativeSubagent === true)
         .map(([id]) => id),
     },
+    /** 防冲刷审批屏障与合并回调收件箱（加法字段，完全兼容 ToolPerch 既有 schema） */
+    inbox: peekInbox(teamDir, { personQueue }),
     decision: decisionSnapshot(teamDir),
     /** 长说明在这些路径，不要把正文倒进聊天。 */
     longform,

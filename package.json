@@ -1,18 +1,22 @@
 {
-  "name": "project-team-pm",
-  "version": "0.3.2-rc.1",
+  "name": "schlenk",
+  "version": "0.4.0",
   "private": true,
-  "description": "Cross-tool project management CLI and PM skill",
+  "description": "Schlenk — Cross-harness multi-agent orchestration control plane (formerly project-team-pm)",
   "type": "module",
   "engines": {
     "node": ">=20"
   },
   "bin": {
+    "schlenk": "./bin/schlenk.mjs",
+    "slk": "./bin/schlenk.mjs",
     "team": "./bin/team.mjs",
     "project-team": "./bin/team.mjs",
     "team-pm": "./bin/team.mjs"
   },
   "scripts": {
+    "schlenk": "node ./bin/schlenk.mjs",
+    "slk": "node ./bin/schlenk.mjs",
     "team": "node ./bin/team.mjs",
     "test": "node --test skill/tests/*.test.mjs",
     "smoke": "powershell -ExecutionPolicy Bypass -File ./scripts/smoke-fixture.ps1",

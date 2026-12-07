@@ -10,6 +10,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { loadTickets } from './router.mjs';
 import { routeHost, loadHosts } from './host-router.mjs';
+import { isLiveWorkerRunning, loadLiveWorkers } from './live-stream.mjs';
 
 /** 宿主 → ai-pet 角色 id（ai-pet providers 的 defaultCharacter） */
 export const HOST_CHARACTER = {
@@ -20,6 +21,7 @@ export const HOST_CHARACTER = {
   deepseek: 'deepseek',
   claude: 'claude',
   gemini: 'gemini',
+  antigravity: 'gemini',
   kimi: 'kimi',
 };
 
@@ -107,19 +109,29 @@ const STAGE = { open: 'queued', assigned: 'in-progress', ready: 'for-review', do
 export function buildWorkers(td, now = Date.now()) {
   const store = loadTickets(td);
   const active = store.tickets.filter((t) => t.assignment);
-  const ids = active.map((t) => t.assignment.workerId);
-  const alive = aliveWorkers(ids);
+  const liveStore = loadLiveWorkers(td).workers || {};
+
+  // Fast path: check `live-workers.json` PIDs in <0.1ms via `process.kill(pid, 0)`.
+  // Only fall back to expensive PowerShell CIM scan for legacy in-progress tickets missing live metadata.
+  const legacyProbeIds = active
+    .filter((t) => ['open', 'assigned', 'working'].includes(t.status) && !liveStore[t.assignment.workerId])
+    .map((t) => t.assignment.workerId);
+  const legacyAlive = legacyProbeIds.length ? aliveWorkers(legacyProbeIds) : new Set();
+
   return active.map((t) => {
+    const workerId = t.assignment.workerId;
+    const live = liveStore[workerId] || null;
     const host = t.assignment.host || (t.hostHistory || []).at(-1) || '';
     const last = (t.reports || []).at(-1) || {};
     const note = (t.reports || []).map((r) => r.summary || '').reverse().find((s) => s.includes('选 ')) || '';
     const log = ticketLogPath(td, t);
     const tl = fs.existsSync(log) ? tail(log) : null;
     const logIdle = tl ? Math.round((now - tl.mtimeMs) / 1000) : null;
-    const running = alive.has(t.assignment.workerId);
+    const liveIdle = live?.heartbeatAt ? Math.max(0, Math.round((now - live.heartbeatAt) / 1000)) : null;
+    const running = live ? isLiveWorkerRunning(live) : legacyAlive.has(workerId);
     const act = running ? worktreeActivity(t.launch?.cwd, now) : null;
-    // 心跳取「日志更新」与「工作树改动」中较近的一个（部分宿主日志到结束才落盘）
-    const idleSec = [logIdle, act?.lastEditSec].filter((x) => x !== null && x !== undefined)
+    // 心跳取「实时流心跳 / 日志更新 / 工作树改动」中最近的一个
+    const idleSec = [liveIdle, logIdle, act?.lastEditSec].filter((x) => x !== null && x !== undefined)
       .reduce((a, b) => Math.min(a, b), Infinity);
     return {
       ticketId: t.id,
@@ -132,14 +144,17 @@ export function buildWorkers(td, now = Date.now()) {
       reason: note.includes('选 ') ? note.slice(note.indexOf('选 '), note.indexOf('选 ') + 140) : '',
       conclusion: last.conclusion || '',
       gap: last.gap || '',
-      run: tl ? {
+      run: (tl || live) ? {
         log,
         running,
+        phase: live?.phase || (running ? 'running' : 'exited'),
+        lastAction: live?.lastAction || (tl ? lastLine(tl.text) : ''),
+        exitCode: live?.exitCode ?? null,
         idleSec: Number.isFinite(idleSec) ? idleSec : null,
         changedFiles: act?.changedFiles ?? null,
         stale: running && Number.isFinite(idleSec) && idleSec > STALE_SEC,
-        lastLine: lastLine(tl.text),
-        tokensUsed: tokensUsed(tl.text),
+        lastLine: tl ? lastLine(tl.text) : (live?.lastAction || ''),
+        tokensUsed: live?.tokensUsed ?? (tl ? tokensUsed(tl.text) : null),
         cwd: t.launch?.cwd || '',
       } : null,
     };

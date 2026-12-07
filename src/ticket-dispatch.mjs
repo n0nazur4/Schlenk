@@ -28,7 +28,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { addNode, loadBoard, saveBoard } from './board.mjs';
-import { createTicket, assignTicket, reportTicket, loadTickets, saveTickets } from './router.mjs';
+import { createTicket, assignTicket, reportTicket, loadTickets, mutateTicket } from './router.mjs';
 import { writeSessionsManifest } from './sessions-from-board.mjs';
 import { materializeSessionPacks, openHosts } from './spawn-hosts.mjs';
 import { loadCodex } from './codex-models.mjs';
@@ -43,33 +43,28 @@ function nowIso() {
 }
 
 function saveHeadlessLaunch(td, ticketId, codeRepo, launch) {
-  const store = loadTickets(td);
-  const ticket = store.tickets.find((item) => item.id === ticketId);
-  if (!ticket) return;
-  ticket.launch = {
-    codeRepo,
-    ok: launch.ok,
-    log: launch.log || '',
-    cwd: launch.cwd || '',
-    sessionTitle: launch.sessionTitle,
-  };
-  saveTickets(td, store);
+  mutateTicket(td, ticketId, (ticket) => {
+    ticket.launch = {
+      codeRepo,
+      ok: launch.ok,
+      log: launch.log || '',
+      cwd: launch.cwd || '',
+      sessionTitle: launch.sessionTitle,
+    };
+  });
 }
 
 /** 工单记录宿主、执行模式与工作树/日志，供 relaunch / reroute / status 使用。 */
 function saveTicketExecution(td, ticketId, execution) {
-  const store = loadTickets(td);
-  const ticket = store.tickets.find((item) => item.id === ticketId);
-  if (!ticket) return null;
-  ticket.execution = execution;
-  if (ticket.assignment) {
-    ticket.assignment.host = execution.host;
-    ticket.assignment.mode = execution.mode;
-    if (execution.model) ticket.assignment.model = execution.model;
-  }
-  ticket.updatedAt = nowIso();
-  saveTickets(td, store);
-  return ticket;
+  return mutateTicket(td, ticketId, (ticket) => {
+    ticket.execution = execution;
+    if (ticket.assignment) {
+      ticket.assignment.host = execution.host;
+      ticket.assignment.mode = execution.mode;
+      if (execution.model) ticket.assignment.model = execution.model;
+    }
+    ticket.updatedAt = nowIso();
+  });
 }
 
 function sanitizeId(name) {
@@ -364,15 +359,12 @@ function dispatchTicketInner(repo, td, opts = {}) {
   });
 
   // 记下宿主，供额度失败时改派排除
-  {
-    const store = loadTickets(td);
-    const t = store.tickets.find((x) => x.id === ticket.id);
-    if (t && t.assignment) {
+  mutateTicket(td, ticket.id, (t) => {
+    if (t.assignment) {
       t.assignment.host = host;
       t.hostHistory = [...(t.hostHistory || []), host];
-      saveTickets(td, store);
     }
-  }
+  });
 
   const promptHint = workerPromptHint({
     ticketId: ticket.id,

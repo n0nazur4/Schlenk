@@ -16,6 +16,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { setTimeout } from 'node:timers/promises';
 import { DEFAULT_HOSTS, loadHosts, selectDispatchMode } from '../../src/host-router.mjs';
+import { resolveFlasksRoot } from '../../src/flasks.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const cli = path.join(root, 'skill', 'scripts', 'team.mjs');
@@ -56,7 +57,8 @@ function freeHost(fake) {
 
 function fixture(t, { routerHost = '', hosts } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'team-dispatch-modes-'));
-  t.after(() => Promise.all([dir, `${dir}.wt`].map((target) => fs.promises.rm(target, {
+  const flasksDir = resolveFlasksRoot(dir);
+  t.after(() => Promise.all([dir, flasksDir].map((target) => fs.promises.rm(target, {
     recursive: true, force: true, maxRetries: 10,
   }))));
   fs.mkdirSync(path.join(dir, '.git'));
@@ -72,6 +74,7 @@ function fixture(t, { routerHost = '', hosts } = {}) {
       cursor: exhausted({ label: 'Cursor', tags: [], nativeSubagent: false, parallel: 2 }),
       zcode: exhausted({ label: 'Zcode', tags: [], nativeSubagent: false, parallel: 2 }),
       claude: exhausted({ label: 'Claude', tags: [], nativeSubagent: false, parallel: 2 }),
+      antigravity: exhausted({ label: 'Antigravity', tags: [], nativeSubagent: false, parallel: 3 }),
       ...entries,
     },
   };
@@ -139,10 +142,10 @@ test('subagent：--dry-run 返回启动参数且不落盘、不建工作树、�
   for (const key of ['promptFile', 'prompt', 'cwd', 'briefFile', 'workerId', 'ticketId', 'next']) {
     assert.ok(proof.subagent[key], `subagent.${key} 缺失`);
   }
-  assert.match(proof.subagent.cwd, /\.wt[\\/]/);
+  assert.match(proof.subagent.cwd, /\.flasks[\\/]/);
   assert.match(proof.subagent.prompt, new RegExp(proof.subagent.briefFile.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')));
   assert.equal(fs.existsSync(proof.subagent.promptFile), false, 'dry-run 不写子智能体提示词');
-  assert.equal(fs.existsSync(`${dir}.wt`), false, 'dry-run 不建工作树');
+  assert.equal(fs.existsSync(resolveFlasksRoot(dir)), false, 'dry-run 不建工作树');
   assert.equal(fs.existsSync(path.join(dir, '.team', 'tickets.json')), false, 'dry-run 不建工单');
   assert.equal(fs.existsSync(path.join(dir, '.team', 'handoff')), false, 'dry-run 不写交接');
 });
@@ -254,7 +257,7 @@ test('modules dispatch --dry-run：返回模式与理由，不落盘、不建工
   assert.equal(proof.dispatched.length, 1);
   assert.equal(proof.dispatched[0].mode, 'headless');
   assert.ok(proof.dispatched[0].modeReason);
-  assert.equal(fs.existsSync(`${dir}.wt`), false);
+  assert.equal(fs.existsSync(resolveFlasksRoot(dir)), false);
   const mods = JSON.parse(fs.readFileSync(path.join(dir, '.team', 'modules.json'), 'utf8'));
   assert.equal(mods.modules[0].ticketId, null, 'dry-run 不回写模块工单号');
   assert.equal(fs.existsSync(path.join(dir, '.team', 'tickets.json')), false, 'dry-run 不建工单');

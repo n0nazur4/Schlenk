@@ -89,6 +89,22 @@ export const DEFAULT_HOSTS = {
       model: { id: 'claude-opus', inPrice: 5, outPrice: 25, currency: 'USD', unit: '1M tokens' },
       harness: { canRun: true, canEdit: true, canOpenWindow: false, supportsImages: true, reliability: 0.85 },
     },
+    antigravity: {
+      label: 'Antigravity（Gemini）',
+      provider: 'antigravity',
+      tags: ['全栈', '系统', '多模态', '调研', '重构', '前端', '后端', '嵌入式', 'fullstack', 'research', 'system'],
+      context: 1000000,
+      canOpenWindow: false,
+      nativeSubagent: false,
+      parallel: 3,
+      model: { id: 'gemini-pro', inPrice: 0, outPrice: 0, currency: 'USD', unit: '订阅' },
+      models: [
+        { id: 'gemini-flash', label: 'Gemini Flash', tier: 'light', priceFactor: 0.3, context: 1000000, tags: ['侦察', '文档', '小改动', '测试', '审查', 'docs', 'review'] },
+        { id: 'gemini-pro', label: 'Gemini Pro', tier: 'standard', priceFactor: 1, context: 1000000, tags: ['全栈', '后端', '前端', '重构', '系统', 'fullstack', 'refactor'] },
+        { id: 'gemini-pro', label: 'Gemini Pro (Deep)', tier: 'deep', effort: 'high', priceFactor: 1.2, context: 1000000, tags: ['架构', '迁移', '疑难', '多文件', 'architecture', 'migration'] },
+      ],
+      harness: { canRun: true, canEdit: true, canOpenWindow: false, supportsImages: true, reliability: 0.9 },
+    },
   },
   /** 汇率：把单价折成同一币种比较 */
   fx: { USD: 7.2, CNY: 1 },
@@ -96,6 +112,8 @@ export const DEFAULT_HOSTS = {
   lowBalanceCny: 5,
   /** 窗口用量（%）达到该值视为额度耗尽，直到 resetAt */
   windowCutoffPercent: 95,
+  /** routerHost 保底余量百分比：防止把管理员自身会话的额度派光（默认预留 15%） */
+  routerReservePercent: 15,
   /** 快照超过该分钟数视为陈旧，额度按「未知」处理 */
   staleMinutes: 180,
 };
@@ -563,13 +581,21 @@ export function routeHost({ td, text, paths = [], exclude = [], load = {}, quota
     const hist = historyFor(scores, id, category.id);
     const histBonus = historyBoost(hist, prior);
 
-    // 重置时间：低余量但很快重置的宿主略加分；没有重置信息则中性。
+    // 重置时间与临期套利（Expiring Quota Arbitrage）：
+    // 1. 距离窗口重置 ≤ 60 分钟且剩余比例 ≥ 25% → 即将作废的免费临期算力，拉高优先级先榨干！
+    // 2. 低余量但很快重置的宿主小幅加分；无重置信息保持中性。
     const resetInH = quotaInfo.resetInMin != null ? quotaInfo.resetInMin / 60 : null;
     let resetScore = 0;
+    let expiringTag = '';
     if (quotaInfo.state !== 'exhausted' && resetInH != null) {
-      resetScore = quotaInfo.headroom < 0.25
-        ? Math.max(-2, Math.min(3, 3 - resetInH / 6))
-        : 0.5;
+      if (quotaInfo.resetInMin <= 60 && quotaInfo.headroom >= 0.25) {
+        resetScore = 3.5 + quotaInfo.headroom * 2;
+        expiringTag = `临期套利[${Math.round(quotaInfo.resetInMin)}m后重置,余${Math.round(quotaInfo.headroom * 100)}%]`;
+      } else {
+        resetScore = quotaInfo.headroom < 0.25
+          ? Math.max(-2, Math.min(3, 3 - resetInH / 6))
+          : 0.5;
+      }
     }
     // 消耗速度：runway 撑不到一轮就重罚，充足则小幅加分。
     let runwayScore = 0;
@@ -578,6 +604,22 @@ export function routeHost({ td, text, paths = [], exclude = [], load = {}, quota
       else if (burn.runwayHours >= 3) runwayScore = 1;
       else runwayScore = -4;
     }
+
+    // 硬门禁过滤（Hard Capability Veto & Router Reserve Watermark）：
+    // 1. 任务需要运行命令/测试时，canRun === false（如纯编辑模式）一票否决，防止交白卷。
+    // 2. 当前宿主就是 routerHost 且窗口剩余比例 ≤ routerReservePercent（默认 15%）时，留给管理员自身会话，不再外派普通 Worker。
+    let vetoReason = '';
+    if (needs.commands && host.harness?.canRun === false) {
+      vetoReason = '任务需执行命令但宿主 canRun=false';
+    } else if (
+      cfg.routerHost
+      && cfg.routerHost.toLowerCase() === id.toLowerCase()
+      && quotaInfo.usedPercent != null
+      && (100 - quotaInfo.usedPercent) <= (cfg.routerReservePercent ?? 15)
+    ) {
+      vetoReason = `保留管理员宿主保底水位（余量 ${100 - quotaInfo.usedPercent}% ≤ ${cfg.routerReservePercent ?? 15}%）`;
+    }
+    const eligible = quotaInfo.state !== 'exhausted' && !vetoReason;
 
     const score =
       cap.hits * 10 +
@@ -593,6 +635,8 @@ export function routeHost({ td, text, paths = [], exclude = [], load = {}, quota
       cap.hits ? `能力[${cap.matched.join('、')}]` : '能力[通用]',
       modelCap.hits ? `模型档[${modelCap.matched.join('、')}]` : '',
       `额度[${quotaInfo.note}]`,
+      expiringTag,
+      vetoReason ? `拦截[${vetoReason}]` : '',
       resetInH != null ? `重置[${Math.round(resetInH * 60)} 分钟]` : '',
       burn?.runwayHours != null ? `可撑[${burn.runwayHours === Infinity ? '∞' : burn.runwayHours + 'h'}]` : '',
       ...harness.notes,
@@ -600,7 +644,8 @@ export function routeHost({ td, text, paths = [], exclude = [], load = {}, quota
     ranking.push({
       host: id,
       label: host.label,
-      eligible: quotaInfo.state !== 'exhausted',
+      eligible,
+      vetoReason: vetoReason || null,
       score: Math.round(score * 10) / 10,
       matched: cap.matched,
       quota: quotaInfo,
@@ -638,8 +683,10 @@ export function routeHost({ td, text, paths = [], exclude = [], load = {}, quota
     const retryAt = resets.length ? Math.min(...resets) : null;
     const retryInMin = retryAt ? Math.max(0, Math.round((retryAt - now) / 60000)) : null;
     const when = retryAt ? `；最早 ${new Date(retryAt).toLocaleString('zh-CN', { hour12: false })}（约 ${retryInMin} 分钟后）恢复` : '';
+    const allQuotaExhausted = ranking.length > 0 && ranking.every((r) => !r.vetoReason && r.quota.state === 'exhausted');
+    const prefix = allQuotaExhausted ? '没有额度可用的宿主' : '没有额度或能力可用的宿主';
     const detail = ranking.length
-      ? `没有额度可用的宿主：${ranking.map((r) => `${r.host}(${r.quota.note})`).join('；')}`
+      ? `${prefix}：${ranking.map((r) => `${r.host}(${r.vetoReason || r.quota.note})`).join('；')}`
       : '没有符合条件的宿主（额度或执行能力过滤后为空）';
     const err = new Error(detail + when);
     err.code = 'NO_HOST';
@@ -648,7 +695,7 @@ export function routeHost({ td, text, paths = [], exclude = [], load = {}, quota
     err.ranking = ranking;
     throw err;
   }
-  const skipped = ranking.filter((r) => !r.eligible).map((r) => `${r.host}：${r.quota.note}`);
+  const skipped = ranking.filter((r) => !r.eligible).map((r) => `${r.host}：${r.vetoReason || r.quota.note}`);
   const histLine = pick.history.n
     ? `，历史 ${pick.history.label} 类 ${pick.history.good}/${pick.history.n} 次达标`
     : '';

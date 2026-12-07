@@ -24,6 +24,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { clipOneLine } from './writeback.mjs';
 import { readAociCodeContext } from './aoci-context.mjs';
+import { resolveFlaskPath, resolveMainRepo } from './flasks.mjs';
 
 const windowsBackground = fileURLToPath(new URL('./windows-background.mjs', import.meta.url));
 
@@ -47,6 +48,7 @@ export const DEFAULT_HEADLESS = {
     '--add-dir', '{team}', '--add-dir', '{gitdir}', '{prompt}'],
   claude: ['claude', '-p', '--model', '{model}', '--add-dir', '{team}', '--', '{prompt}'],
   gemini: ['gemini', '-m', '{model}', '--yolo', '{prompt}'],
+  antigravity: ['agy', 'chat', '--model', '{model}', '--cwd', '{cwd}', '{prompt}'],
 };
 
 export function workerSessionTitle(sessionLabel, fallback) {
@@ -105,14 +107,16 @@ export function hasHeadlessCommand(hostId, hostCfg = {}, model = null) {
   return Boolean(headlessTemplate(hostId, hostCfg, model).template?.length);
 }
 
-/** 预演/计划路径：不建工作树，只给出将要使用的目录与分支。 */
-export function plannedWorktree(codeRepo, workerId) {
+/** 预演/计划路径：不建工作树，只给出将要使用的集中反应瓶目录与纯 ASCII 分支。 */
+export function plannedWorktree(codeRepo, workerId, opts = {}) {
   if (!codeRepo) return null;
+  const plan = resolveFlaskPath(codeRepo, workerId, opts);
   return {
     ok: true,
     planned: true,
-    cwd: `${path.resolve(codeRepo)}.wt/${workerId}`,
-    branch: `team/${workerId}`,
+    flaskId: plan.flaskId,
+    cwd: plan.cwd,
+    branch: plan.branch,
     gitdir: '',
   };
 }
@@ -184,22 +188,21 @@ export function linkUntracked(root, dir, links = []) {
   return made;
 }
 
-export function ensureWorktree(codeRepo, workerId, base = 'HEAD', links = []) {
-  const top = git(codeRepo, ['rev-parse', '--show-toplevel']);
-  if (!top.ok) return { ok: false, reason: 'not a git repo', cwd: codeRepo };
-  const root = top.out;
-  const dir = `${root}.wt/${workerId}`;
-  const branch = `team/${workerId}`;
+export function ensureWorktree(codeRepo, workerId, base = 'HEAD', links = [], opts = {}) {
+  const info = resolveMainRepo(codeRepo);
+  if (!info.ok) return { ok: false, reason: 'not a git repo', cwd: codeRepo };
+  const root = info.mainRepo;
+  const { flaskId, cwd: dir, branch } = resolveFlaskPath(root, workerId, opts);
   if (!fs.existsSync(dir)) {
+    fs.mkdirSync(path.dirname(dir), { recursive: true });
     const exists = git(root, ['rev-parse', '--verify', '--quiet', branch]).ok;
     const add = exists
       ? git(root, ['worktree', 'add', dir, branch])
       : git(root, ['worktree', 'add', '-b', branch, dir, base]);
     if (!add.ok) return { ok: false, reason: add.err, cwd: root };
   }
-  const gitdir = git(root, ['rev-parse', '--git-common-dir']).out;
   const linked = linkUntracked(root, dir, links);
-  return { ok: true, cwd: dir, branch, gitdir: path.resolve(root, gitdir), linked };
+  return { ok: true, flaskId, cwd: dir, branch, gitdir: info.commonGitDir, linked };
 }
 
 function checkoutCodeContext(cwd, writeSet, readPath) {
@@ -399,35 +402,26 @@ export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLa
     return { ...record, ok: false, reason: `命令不存在：${argv[0]}`, sessionTitle: notLaunched };
   }
 
-  if (process.platform === 'win32') {
-    // Only the supervisor detaches. The worker and its CLI shims share a hidden console.
-    const child = spawn(process.execPath, [
-      windowsBackground,
-      JSON.stringify({ argv, promptFile: viaStdin ? pFile : null, log }),
-    ], { cwd: wt.cwd, detached: true, windowsHide: true, stdio: 'ignore' });
-    child.once('error', (error) => fs.appendFileSync(log, `[pm] ${error.message}\n`));
-    child.unref();
-    return child.pid === undefined
-      ? { ...record, ok: false, reason: '后台启动器未能启动', sessionTitle: notLaunched }
-      : { ...record, pid: child.pid };
-  }
-
-  const out = fs.openSync(log, 'a');
-  let input;
-  try {
-    input = viaStdin ? fs.openSync(pFile, 'r') : 'ignore';
-    const child = spawn(argv[0], argv.slice(1), {
-      cwd: wt.cwd, detached: true, stdio: [input, out, out],
-    });
-    child.once('error', (error) => fs.appendFileSync(log, `[pm] ${error.message}\n`));
-    child.unref();
-    return child.pid === undefined
-      ? { ...record, ok: false, reason: '宿主未能启动', sessionTitle: notLaunched }
-      : { ...record, pid: child.pid };
-  } finally {
-    if (typeof input === 'number') fs.closeSync(input);
-    fs.closeSync(out);
-  }
+  // Use the cross-platform supervisor (`windows-background.mjs`) so every headless
+  // worker gets hidden-console protection, real-time `live-workers.json` stream tapping,
+  // and automatic zombie-ticket watchdog fallback on unexpected exit.
+  const child = spawn(process.execPath, [
+    windowsBackground,
+    JSON.stringify({
+      argv,
+      promptFile: viaStdin ? pFile : null,
+      log,
+      td,
+      ticketId,
+      workerId,
+      host,
+    }),
+  ], { cwd: wt.cwd, detached: true, windowsHide: true, stdio: 'ignore' });
+  child.once('error', (error) => fs.appendFileSync(log, `[pm] ${error.message}\n`));
+  child.unref();
+  return child.pid === undefined
+    ? { ...record, ok: false, reason: '后台启动器未能启动', sessionTitle: notLaunched }
+    : { ...record, pid: child.pid };
 }
 
 /** 原生子智能体提示词：指向 brief JSON、工作树、回写命令；不要求开窗或人工粘贴。 */

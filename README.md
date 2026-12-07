@@ -1,145 +1,74 @@
-# project-team-pm
+# Schlenk（施兰克多 Agent 控制面）
 
-跨工具项目管理 CLI 和 `pm` 技能。需要 Node.js 20 或更新版本。
+跨 Harness 多智能体协作控制面（原 `project-team-pm`）。需要 Node.js 20 或更新版本。
 
-跨工具项目管理控制面。PM 会话负责收目标、派工、验收和协调交付。Worker 在任务工作树内执行，协作状态保存在目标项目的 `.team/`。
+> **化学意象**：像合成化学实验室里的 **Schlenk Line（施兰克双排管）** 一样——一根控制总管同时挂载多个独立的**反应瓶工作树（`.flasks/`）**，通过**惰性气体保护（路径排他租约 `lease`）**让异构宿主（Codex、Cursor、Claude Code、Antigravity、Zcode、DSH）并行编码而绝不串气污染；按各渠道余量与配速比循环榨取算力，满液自动**虹吸换届（`siphon` / `router handoff`）**，反应完成过门禁**精馏合入（`distill` / `git land`）**并自动抽真空回收反应瓶。
 
-## 开始使用
+---
 
-需要 Node.js 20 或更高版本。运行 `npm run install:pm` 安装技能，或运行 `node adapters/_install.mjs --host codex --skill pm` 只安装到一个宿主。
+## 快速开始
 
-- Codex CLI 输入 `$pm 接管这个项目：<目标或路径>`。
-- Codex 桌面输入框选 `@pm`，再给出目标或路径。
-- Cursor、Claude、DSH 和 Zcode 输入 `/pm 接管这个项目：<目标或路径>`。
-
-新会话读取 [PM 技能](skill/SKILL.md)。在目标项目运行 `team status --brief` 查看项目进度和待处理事项。Agent 用 `team status --brief --json` 获取同一摘要，`team status` 和 `team status --json` 提供详情。没有全局 `team` 时，使用 `node <project-team-pm 路径>/bin/team.mjs`。
-
-## 安装发行包
-
-从 [GitHub Releases](https://github.com/akane-503/project-team-pm/releases) 下载 `project-team-pm-0.3.1.tgz` 和 `SHA256SUMS.txt`。核对校验值后安装。
+CLI 同时提供 **`schlenk`**、短命令 **`slk`**，并 100% 向后兼容 **`team`**（无缝对接 **ToolPerch**）：
 
 ```powershell
-Get-FileHash .\project-team-pm-0.3.1.tgz -Algorithm SHA256
-npm install --global .\project-team-pm-0.3.1.tgz
-$pmRoot = Join-Path (npm root --global) 'project-team-pm'
-node (Join-Path $pmRoot 'adapters/_install.mjs') --host codex --skill pm
+# 安装技能到全部已知宿主（Cursor / Codex / Claude / Antigravity / Zcode / DSH）
+npm run install:pm
+# 或仅安装到 Antigravity
+node adapters/_install.mjs --host antigravity --skill pm
 ```
 
-其他宿主可将 `codex` 改成 `cursor`、`dsh`、`claude-code` 或 `zcode`。如果目标 `pm` 已经是普通目录，先备份，再运行技能安装命令。按项目使用 CLI 时，从该项目目录运行以下命令。
+- Codex CLI 输入 `$pm 接管这个项目：<目标或路径>`；桌面选 `@pm`。
+- Antigravity、Cursor、Claude、DSH、Zcode 输入 `/pm 接管这个项目：<目标或路径>`。
 
 ```bash
-team init
-team plan "做一个 demo"
-team confirm
-team status --json
+slk init
+slk intake --goal "做一个 demo" --accept "单测全绿"
+slk decide feasibility --verdict do --reason "范围清晰"
+slk scan
+slk modules plan --title "核心模块" --deliverable "src/index.mjs"
+slk confirm
+slk modules dispatch --mode auto --host auto
 ```
 
-## 派工执行模式
+---
 
-`team ticket dispatch`、`team modules dispatch`、`ticket relaunch`、`ticket reroute` 统一接受 `--mode auto|subagent|headless|manual`，默认 `auto`，默认不打开可见窗口或终端。
+## v0.4 核心特性
 
-- **auto**：按 `subagent → headless → manual` 选择。
-- **subagent**：`.team/hosts.json` 顶层 `routerHost`（或 `--router-host <id>`）指向的宿主声明 `nativeSubagent: true`，且额度可用、并发未满。只建工作树、结构化工单 JSON 与提示词文件，不启动外部进程；返回值 `subagent: { promptFile, prompt, cwd, briefFile, workerId, ticketId }` 供 Router 用原生子智能体工具启动。
-- **headless**：只考虑配置了 `headless` 命令（或内置默认命令）的宿主，后台执行；启动失败按排名顺延，`headlessAttempts` 列出原因。Codex 用 `codex exec` 后台执行，不需要专用窗口。
-- **manual**：没有可后台宿主时才提示人工新开会话，`humanNext` 写明降级原因。
+### 1. 集中式反应瓶（`.flasks`）与自动抽真空 GC
+- 所有项目的工作树不再作为 `<repo>.wt` 或 `<repo>.team-worktrees` 散落在活跃项目同级目录：
+  - `Active\` 下的项目默认统一收纳到上层 `D:\01_Projects\.flasks\<项目名>\<反应瓶ID>`（可通过 `SCHLENK_FLASKS_DIR` 覆盖）；
+  - 自动溯源主仓 `--git-common-dir`，在反应瓶内误跑派工也不会套娃；
+  - 中文模块名自动映射为纯 ASCII 分支与目录名，彻底告别八进制转义乱码。
+- **自动回收与存量清理**：
+  - `slk distill --module <id>`（同 `team git land`）直接在已挂载的反应瓶内跑门禁，合入主干后自动卸载干净工作树并释放路径租约；
+  - `slk flasks list` 查看所有挂载反应瓶（含历史 `.wt` / `.team-worktrees`）；
+  - `slk flasks prune [--dry-run]` 安全清理已合入且无脏改动的历史工作树。
 
-`--dry-run` 在所有模式下都不落盘、不建工作树、不启动进程。旧开窗行为只在显式 `--spawn` 时保留；`team sessions open` 不变。配置字段 `routerHost`（默认空）与宿主 `nativeSubagent`（默认 `false`）写在 `.team/hosts.json`，旧文件自动兼容。
+### 2. 防冲刷审批屏障与合并回调收件箱（`slk inbox`）
+- 当存在待赞助人拍板的事项（`plan-confirm` / `decision-escalation` / `accept-gap`）时，自动激活**审批屏障（Pending-Ask Barrier）**：
+  - 待拍板事项置顶锁定，后台子 Agent 陆续发回的完工报告静默缓冲至 `.team/inbox.json`（同一工单多次状态原位合并），绝不冲走主会话里的审批问题；
+  - `slk inbox peek` 查看屏障与缓冲摘要，`slk inbox drain` 在解除屏障或空闲时单批合并消费。
 
-### 指定模型（`--model`）
+### 3. 进程级看门狗（Watchdog）与实时心跳流（`live-workers.json`）
+- 后台监管器旁路嗅探宿主输出流（兼容 Codex JSONL、Claude `stream-json` 与通用文本），实时更新 `.team/runs/live-workers.json`（阶段 `phase`、当前动作 `lastAction`、Token 消耗与 PID），毫秒级存活探测替代慢速全进程扫描。
+- 若 Worker 崩溃或漏跑 `ticket report` 即退出，看门狗自动补写 `failed` / `blocked` 兜底报告（命中 `403`/限额自动标记待改派），消灭永久挂起的僵尸单。
 
-`.team/hosts.json` 的 `hosts.<id>.models[]` 为每个宿主列出可选模型：`id`、`label`，可选 `provider`（额度渠道，如 `minimax-plan`、`zhipu`）、`tier`、`tags`、`context`、`inPrice`、`outPrice`；没写的字段沿用宿主默认值。
+### 4. 三维路由硬门禁（Model × Harness × 时序配速）
+- **硬能力一票否决**：带测试/运行验证需求的任务自动剔除 `canRun: false` 的纯编辑宿主；
+- **管理员保底水位**：`routerHost` 窗口余量 $\le 15\%$ 时停止外派普通 Worker，保护管理员会话不断粮；
+- **临期额度套利**：距离窗口重置 $\le 60$ 分钟且余量充裕时自动拉高优先级优先榨干。
+
+---
+
+## ToolPerch（ai-pet）兼容对接
+
+`Schlenk` 完整保留 `bin/team.mjs`、`skill/scripts/team.mjs`、`src/board.mjs`、`team status --json` 与 `team ticket list` 契约，可随时通过 `TEAM_PM_CLI` / `TEAM_PM_SRC` 或目录 Junction 无缝切换。
+
+## 测试与冒烟验证
 
 ```bash
-team hosts --task "修复配置脚本"          # 每个宿主的可选模型及各自额度
-team ticket dispatch --title "..." --host auto --model glm-5 --dry-run
-```
-
-- 四个派工命令都接受 `--model <id>`，优先于 `--tier`，只在提供该模型的宿主里选；不指定时按难度分档在各宿主的 `models` 里挑。
-- 额度按模型判断：模型带 `provider` 时用该渠道快照，耗尽的模型不会被 `--host auto` 选中。
-- 后台启动把模型传给宿主 CLI：headless 模板 `{model}` 占位，或 `models[].args` 追加参数，或 `models[].headless` 覆盖整条命令。模型参数以各宿主本机 `--help` 为准：Codex、Cursor、Claude、Gemini 支持；Zcode、DSH 没有命令行模型参数；详见 [派工选择](skill/references/routing.md)。
-- 派工凭证与工单记录实际模型；subagent 返回值带选中的模型，但 Router 所在宿主能否给子智能体单独绑定模型取决于该宿主（已知缺口）。
-
-## 自动化与维护
-
-技能安装器会把所选宿主的 `pm` 技能目录链接到当前安装的 `skill/`。
-
-| 宿主 | skills 路径 |
-|---|---|
-| Cursor Agent Skills | `~/.cursor/skills/pm` → 仓内 `skill/` |
-| Codex | `~/.codex/skills/pm` |
-| DSH | `~/.dsh/skills/pm` |
-| Claude Code | `~/.claude/skills/pm` |
-| Zcode | `~/.zcode/skills/pm` |
-| 通用 | 把仓内 `skill/` 目录 junction/symlink 到该工具的 skills 路径，文件夹名用 `pm` |
-
-旧入口仍可用：
-
-```powershell
-npm run install:dsh          # DSH skill junction
-powershell -File adapters/cursor/install-cursor.ps1
-```
-
-## 主路径
-
-**Ticket Router 为主**（`$pm`/`/pm` 默认 Router；`team ticket dispatch` 一键 create+assign+物化 Worker；`ask-sponsor`）；board 为组织与租约底盘。外包走 `engage` + ai-pet 文件 IPC。Router 禁止亲自实现。
-
-## Phase F：工作包 / 物化（非「真子会话」）
-
-DSH **没有**「按标题创建子会话」CLI。`sessions open` = 物化工作包 + 尽量拉宿主窗口。
-
-```powershell
-node bin/team.mjs sessions open --host both          # 物化 packs + 拉 DSH/WT/Cursor
-node bin/team.mjs sessions open --dry-run            # 只物化
-node bin/team.mjs run --once --spawn --host dsh      # claim 后按节点开窗
-# DSH 路径：$env:TEAM_DSH_EXE = 'C:\path\to\DSH NEXT.exe'
-# 测试 / CI：$env:TEAM_OPEN_DRY=1
-```
-
-细节：`adapters/dsh/README.md` · `skill/SKILL.md`
-
-## ToolPerch（ai-pet）对接
-
-PM 可单独运行。启用 ToolPerch 的 PM 对接时，请将 `TEAM_PM_CLI` 设为已安装的 `bin/team.mjs` 绝对路径，并从已设置此环境变量的环境启动 ToolPerch。Windows 默认全局 npm 目录安装通常可自动识别。
-
-```powershell
-$pmRoot = Join-Path (npm root --global) 'project-team-pm'
-$env:TEAM_PM_CLI = Join-Path $pmRoot 'bin/team.mjs'
-```
-
-项目状态接口是 `team status --json` 和 `team ticket list`。交接桥可将交接包写给桌宠。
-
-```bash
-node bin/team.mjs handoff --live --to aipet --file <path>
-# 写入 ~/.handoff/latest.txt；桌宠需含 Phase F handoff-external（见下方）
-```
-
-## 布局
-
-```text
-src/                   board / lease / gate / status-json / engage / run-loop / spawn-hosts
-bin/team.mjs           → skill/scripts/team.mjs
-skill/                 DSH skill + 测试
-adapters/dsh/          install · sync-sessions · open-sessions
-adapters/cursor/       薄 INSTALL/SKILL
-adapters/aipet/        handoff --live
-scripts/               smoke:*
-```
-
-## 生成发行包
-
-从干净的 Git 工作树运行 `npm test`，再运行 `npm pack --pack-destination <输出目录>`，为生成的 tarball 记录 SHA256。旧版归档在 `archive/v1-2026-11-05`。
-
-## 测试 / smoke
-
-```bash
-npm test                 # skill/tests
+npm test
 npm run smoke:run
 npm run smoke:parallel
 npm run smoke:engage
-npm run smoke:pintu
 ```
-
-- `team rules --json` 从 [PM 规则](skill/pm-rules.json) 读取工作流、汇报格式和聊天命名。命令无需初始化项目。
-- `team --help` 查看控制面命令。宿主安装与能力见 [适配器说明](adapters/README.md)。
-- [跨宿主契约](skill/UNIVERSAL.md)、[架构](docs/architecture.md)、[外部交接](docs/engagement.md) 和 [旧版控制面来源](docs/dual-source.md) 提供具体操作细节。
-- `npm test` 运行测试。可用的冒烟测试见 [npm 命令](package.json)。
