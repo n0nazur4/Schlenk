@@ -176,10 +176,14 @@ function classifyWorktreeLocation(mainRepo, wtPath) {
 }
 
 function dirtyWorktreeFiles(wtPath) {
-  const st = git(wtPath, ['status', '--porcelain', '-uall']);
-  if (!st.ok) return ['(unreadable-git-status)'];
+  const r = spawnSync('git', ['-C', wtPath, 'status', '--porcelain', '-uall'], {
+    encoding: 'utf8',
+    windowsHide: true,
+    timeout: 20000,
+  });
+  if (r.status !== 0) return ['(unreadable-git-status)'];
   const out = [];
-  for (const line of st.out.split(/\r?\n/)) {
+  for (const line of String(r.stdout || '').split(/\r?\n/)) {
     if (line.length < 4) continue;
     const file = line.slice(3).trim().replace(/^"|"$/g, '').replace(/\\/g, '/');
     if (
