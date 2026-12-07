@@ -203,9 +203,10 @@ test('dispatch one worker per module; accept gap bounces, reached packs; parent 
   json(dir, ['modules', 'plan', '--title', '甲', '--deliverable', 'src/a.mjs'], env);
   json(dir, ['modules', 'plan', '--title', '乙', '--deliverable', 'src/b.mjs', '--deps', '甲'], env);
   assert.equal(run(dir, ['confirm'], env).status, 0);
-  const dispatched = json(dir, ['modules', 'dispatch', '--host', 'chatgpt', '--dry-run'], env);
+  const dispatched = json(dir, ['modules', 'dispatch', '--host', 'chatgpt', '--mode', 'manual', '--force'], env);
   assert.equal(dispatched.routerMustNotImplement, true);
   assert.equal(dispatched.dispatched.length, 2);
+  assert.equal(dispatched.dispatched[0].mode, 'manual');
   assert.equal(dispatched.dispatched[0].sessionLabel, '甲');
   assert.equal(dispatched.dispatched[1].sessionLabel, '乙');
   assert.notEqual(dispatched.dispatched[0].workerId, dispatched.dispatched[1].workerId);

@@ -12,6 +12,17 @@
 
 新会话读取 [PM 技能](skill/SKILL.md)。在目标项目运行 `team status --brief` 查看项目进度和待处理事项。Agent 用 `team status --brief --json` 获取同一摘要，`team status` 和 `team status --json` 提供详情。没有全局 `team` 时，使用 `node <project-team-pm 路径>/bin/team.mjs`。
 
+## 派工执行模式
+
+`team ticket dispatch`、`team modules dispatch`、`ticket relaunch`、`ticket reroute` 统一接受 `--mode auto|subagent|headless|manual`，默认 `auto`，默认不打开可见窗口或终端。
+
+- **auto**：按 `subagent → headless → manual` 选择。
+- **subagent**：`.team/hosts.json` 顶层 `routerHost`（或 `--router-host <id>`）指向的宿主声明 `nativeSubagent: true`，且额度可用、并发未满。只建工作树、结构化工单 JSON 与提示词文件，不启动外部进程；返回值 `subagent: { promptFile, prompt, cwd, briefFile, workerId, ticketId }` 供 Router 用原生子智能体工具启动。
+- **headless**：只考虑配置了 `headless` 命令（或内置默认命令）的宿主，后台执行；启动失败按排名顺延，`headlessAttempts` 列出原因。Codex 用 `codex exec` 后台执行，不需要专用窗口。
+- **manual**：没有可后台宿主时才提示人工新开会话，`humanNext` 写明降级原因。
+
+`--dry-run` 在所有模式下都不落盘、不建工作树、不启动进程。旧开窗行为只在显式 `--spawn` 时保留；`team sessions open` 不变。配置字段 `routerHost`（默认空）与宿主 `nativeSubagent`（默认 `false`）写在 `.team/hosts.json`，旧文件自动兼容。
+
 ## 自动化与维护
 
 - `team rules --json` 从 [PM 规则](skill/pm-rules.json) 读取工作流、汇报格式和聊天命名。命令无需初始化项目。

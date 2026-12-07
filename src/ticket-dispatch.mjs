@@ -1,13 +1,24 @@
 /**
  * Router one-shot dispatch: create Ticket → assign Worker → materialize named
- * session pack → best-effort host open / handoff takeover.
+ * session pack → execute in the selected mode.
  *
- * Honest contract: Codex / ChatGPT / Zcode often cannot truly open a child
- * window — we always materialize PROMPT + write handoff, and return an explicit
- * "请新开 Worker 会话粘贴" next step when spawn is unavailable.
+ * 执行模式（--mode，默认 auto）：
+ *   subagent  原生子智能体：只建工作树、写 brief JSON 与提示词文件，不启动外部进程
+ *   headless  后台 CLI：按能力/额度路由，后台启动；失败按排名顺延
+ *   manual    人工兜底：没有可后台宿主时才提示新开 Worker 会话
+ *   auto      subagent → headless → manual
+ *
+ * 默认不打开任何可见窗口或终端；旧开窗行为只在显式 --spawn 时保留。
  */
-import { routeHost, loadHosts, inferTier, selectModel } from './host-router.mjs';
-import { launchWorker, workerBriefPath, workerSessionTitle, writeWorkerBrief } from './host-launch.mjs';
+import { loadHosts, inferTier, selectModel, selectDispatchMode } from './host-router.mjs';
+import {
+  launchWorker,
+  launchSubagent,
+  hasHeadlessCommand,
+  workerBriefPath,
+  workerSessionTitle,
+  writeWorkerBrief,
+} from './host-launch.mjs';
 import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,7 +30,6 @@ import { materializeSessionPacks, openHosts } from './spawn-hosts.mjs';
 import { takeoverLine } from '../adapters/aipet/handoff.mjs';
 
 const teamCli = fileURLToPath(new URL('../bin/team.mjs', import.meta.url));
-const PASTE_HOSTS = new Set(['codex', 'chatgpt', 'zcode', 'generic', 'claude']);
 
 function nowIso() {
   return new Date().toISOString();
@@ -37,6 +47,21 @@ function saveHeadlessLaunch(td, ticketId, codeRepo, launch) {
     sessionTitle: launch.sessionTitle,
   };
   saveTickets(td, store);
+}
+
+/** 工单记录宿主、执行模式与工作树/日志，供 relaunch / reroute / status 使用。 */
+function saveTicketExecution(td, ticketId, execution) {
+  const store = loadTickets(td);
+  const ticket = store.tickets.find((item) => item.id === ticketId);
+  if (!ticket) return null;
+  ticket.execution = execution;
+  if (ticket.assignment) {
+    ticket.assignment.host = execution.host;
+    ticket.assignment.mode = execution.mode;
+  }
+  ticket.updatedAt = nowIso();
+  saveTickets(td, store);
+  return ticket;
 }
 
 function sanitizeId(name) {
@@ -117,6 +142,26 @@ function writeTicketHandoff({ repo, host, ticket, workerId, sessionLabel, prompt
   return { handoffFile: target, localHandoff: local, latestPath: latest, meta, takeover };
 }
 
+function canOpenWindow(host) {
+  return host === 'cursor' || host === 'dsh' || host === 'both';
+}
+
+function routerExtra({ ticket, workerId, host, mode, reason, routing }) {
+  return [
+    '## Router 派工（只读）',
+    '',
+    `- Ticket: ${ticket.id}`,
+    `- Worker: ${workerId}`,
+    `- Host: ${host}`,
+    `- 执行模式: ${mode}`,
+    `- 模式理由: ${reason}`,
+    ...(routing ? [`- 派工理由: ${routing.reason}`] : []),
+    `- 派工时间: ${nowIso()}`,
+    '',
+    '本文件是 Worker 工作包。Router/$pm 会话禁止亲自执行本 Ticket。',
+  ].join('\n');
+}
+
 /**
  * @param {string} repo
  * @param {string} td .team dir
@@ -126,12 +171,15 @@ function writeTicketHandoff({ repo, host, ticket, workerId, sessionLabel, prompt
  *   worker?: string,
  *   session?: string,
  *   host?: string,
+ *   routerHost?: string,
+ *   mode?: 'auto'|'subagent'|'headless'|'manual',
  *   parent?: string,
  *   paths?: string[],
  *   readPath?: string,
  *   ticketId?: string,
  *   dryRun?: boolean,
  *   spawn?: boolean,
+ *   launch?: boolean,
  * }} opts
  */
 function dispatchTicketInner(repo, td, opts = {}) {
@@ -142,34 +190,53 @@ function dispatchTicketInner(repo, td, opts = {}) {
     throw err;
   }
 
-  const sessionLabel = workerSessionTitle(opts.session, title);
-  const workerId = sanitizeId(opts.worker || `w-${sessionLabel}`);
+  const preview = Boolean(opts.dryRun);
+  const envNoProcess = process.env.TEAM_OPEN_DRY === '1';
+  const noProcess = preview || envNoProcess;
   const paths = Array.isArray(opts.paths) ? opts.paths.filter(Boolean) : [];
-  let host = String(opts.host || 'generic').toLowerCase();
-  // 能力与成本感知：--host auto 按 能力/额度/重置时间/消耗速度/harness 选宿主（见 host-router.mjs）
-  let routing = null;
-  if (host === 'auto') {
-    routing = routeHost({
+  const cfg = loadHosts(td);
+  const explicitMode = String(opts.mode || '').trim().toLowerCase();
+  const windowRequested = Boolean(opts.spawn);
+  const text = `${title} ${opts.goal || ''}`;
+  const requested = String(opts.host || 'generic').trim().toLowerCase();
+
+  let selection;
+  if (windowRequested) {
+    const spawnHost = ['cursor', 'dsh', 'both'].includes(requested) ? requested : 'dsh';
+    selection = {
+      mode: 'manual',
+      host: spawnHost,
+      routerHost: '',
+      reason: '显式 --spawn：保留旧开窗行为',
+      skipped: [],
+      window: true,
+    };
+  } else {
+    selection = selectDispatchMode({
       td,
-      text: `${title} ${opts.goal || ''}`,
+      mode: explicitMode || (opts.launch ? 'headless' : 'auto'),
+      host: opts.host || 'generic',
+      routerHost: opts.routerHost || '',
+      text,
       paths,
       exclude: opts.exclude || [],
       load: opts.load || {},
       quota: opts.quota,
       tier: opts.tier,
+      background: (id, hostCfg) => hasHeadlessCommand(id, hostCfg),
     });
-    host = routing.host;
   }
-  // 非 auto 也按任务难度选模型档（codex 有 models 数组时生效）
+
+  let host = selection.host;
+  let routing = selection.routing || null;
+  const initialHost = host;
+  const initialMode = selection.mode;
   const tierInfo = routing?.tierInfo
-    || (opts.tier ? { tier: opts.tier, reason: '显式指定', signals: [] } : inferTier({ text: `${title} ${opts.goal || ''}`, paths }));
+    || (opts.tier ? { tier: opts.tier, reason: '显式指定', signals: [] } : inferTier({ text, paths }));
   const modelSpec = routing
     ? { id: routing.model, tier: routing.tier, effort: routing.ranking.find((r) => r.host === host)?.effort || '' }
-    : selectModel(loadHosts(td).hosts[host] || {}, tierInfo.tier);
+    : selectModel(cfg.hosts[host] || {}, tierInfo.tier);
   const parentId = opts.parent || 'pm';
-  const envDry = process.env.TEAM_OPEN_DRY === '1';
-  const dryRun = Boolean(opts.dryRun) || envDry;
-  const doSpawn = dryRun ? false : opts.spawn !== false;
 
   // 改派（reroute）复用原工单，其余情况新建
   const ticket = opts.reuseTicket
@@ -183,7 +250,8 @@ function dispatchTicketInner(repo, td, opts = {}) {
     });
 
   const board = loadBoard(td);
-  let node = board.nodes.find((n) => n.id === workerId);
+  const requestedWorkerId = sanitizeId(opts.worker || `w-${workerSessionTitle(opts.session, title)}`);
+  let node = board.nodes.find((n) => n.id === requestedWorkerId);
   if (!node) {
     if (!board.nodes.some((n) => n.id === parentId)) {
       const err = new Error(`missing parent session node: ${parentId} (run team init/plan first)`);
@@ -191,22 +259,24 @@ function dispatchTicketInner(repo, td, opts = {}) {
       throw err;
     }
     node = addNode(board, {
-      id: workerId,
-      title: sessionLabel,
+      id: requestedWorkerId,
+      title: workerSessionTitle(opts.session, title),
       role: 'L3_executor',
       parentId,
       writeSet: paths,
       state: 'ready',
     });
-    node.sessionLabel = sessionLabel;
+    node.sessionLabel = workerSessionTitle(opts.session, title);
     saveBoard(td, board);
   } else {
-    node.sessionLabel = sessionLabel;
-    node.title = sessionLabel;
+    node.sessionLabel = workerSessionTitle(opts.session, title);
+    node.title = workerSessionTitle(opts.session, title);
     if (paths.length) node.writeSet = [...paths];
     node.state = node.state === 'draft' ? 'ready' : node.state;
     saveBoard(td, board);
   }
+  const workerId = node.id;
+  const sessionLabel = node.sessionLabel || workerSessionTitle(opts.session, title);
 
   writeSessionsManifest(td);
 
@@ -235,119 +305,233 @@ function dispatchTicketInner(repo, td, opts = {}) {
     briefFile: workerBriefPath(td, assigned),
   });
 
-  const registry = materializeSessionPacks(
-    repo,
-    [
-      {
-        id: workerId,
-        label: sessionLabel,
-        role: 'L3_executor',
-        promptHint,
-      },
-    ],
-    {
-      promptExtra: [
-        '## Router 派工（只读）',
-        '',
-        `- Ticket: ${ticket.id}`,
-        `- Worker: ${workerId}`,
-        `- Host: ${host}`,
-        ...(routing ? [`- 派工理由: ${routing.reason}`] : []),
-        `- 派工时间: ${nowIso()}`,
-        '',
-        '本文件是 Worker 工作包。Router/$pm 会话禁止亲自执行本 Ticket。',
-      ].join('\n'),
-    },
-  );
-
-  const pack = registry.sessions[0];
+  let registry = null;
+  let pack = null;
+  if (preview) {
+    pack = {
+      promptFile: path.join(repo, '.team', 'dsh-open', `${workerId}.md`),
+      dshSlot: null,
+      cursorWorkspace: null,
+    };
+  } else {
+    registry = materializeSessionPacks(
+      repo,
+      [{ id: workerId, label: sessionLabel, role: 'L3_executor', promptHint }],
+      { promptExtra: routerExtra({ ticket, workerId, host, mode: selection.mode, reason: selection.reason, routing }) },
+    );
+    pack = registry.sessions[0];
+  }
   const promptFile = pack?.promptFile || path.join(repo, '.team', 'dsh-open', `${workerId}.md`);
 
-  reportTicket(td, {
-    ticketId: ticket.id,
-    kind: 'note',
-    summary: `Worker「${sessionLabel}」已派往 ${host}`.slice(0, 200),
-  });
-
   const brief = { ticket: assigned, writeSet: node.writeSet || [] };
-  let launch = null;
+  let mode = selection.mode;
+  let modeReason = selection.reason;
+  let subagent = null;
   let headless = null;
-  const canNativeOpen = host === 'cursor' || host === 'dsh' || host === 'both';
-  if (opts.launch) {
-    // 无界面拉起：独立工作树 + 宿主 headless CLI 后台执行，不需要人去开会话
-    const codeRepo = opts.codeRepo || repo;
-    headless = launchWorker({
+  let windowSpawn = null;
+  const attempts = [];
+
+  function runHeadlessChain(chosenRouting) {
+    const order = (chosenRouting?.ranking || []).filter((r) => r.eligible);
+    const failures = [];
+    if (!order.length) {
+      return { ok: false, failures: [{ host: chosenRouting?.host || host, reason: '没有可后台的宿主' }] };
+    }
+    for (const entry of order) {
+      const res = launchWorker({
+        host: entry.host,
+        hostCfg: cfg.hosts[entry.host] || {},
+        links: cfg.worktreeLinks || [],
+        ticketId: ticket.id,
+        workerId,
+        sessionLabel: assigned.assignment.sessionLabel,
+        promptFile,
+        brief,
+        td,
+        codeRepo: opts.codeRepo || repo,
+        teamCli,
+        dryRun: noProcess,
+        preview,
+        model: { id: entry.model, tier: entry.modelTier, effort: entry.effort },
+      });
+      if (res.ok) return { ok: true, host: entry.host, res, failures };
+      failures.push({ host: entry.host, reason: res.reason || '启动失败' });
+    }
+    return { ok: false, failures };
+  }
+
+  if (mode === 'subagent') {
+    let res = launchSubagent({
       host,
-      hostCfg: loadHosts(td).hosts[host] || {},
-      links: loadHosts(td).worktreeLinks || [],
+      hostCfg: cfg.hosts[host] || {},
+      links: cfg.worktreeLinks || [],
       ticketId: ticket.id,
       workerId,
       sessionLabel: assigned.assignment.sessionLabel,
       promptFile,
       brief,
       td,
-      codeRepo,
+      codeRepo: opts.codeRepo || repo,
       teamCli,
-      dryRun,
-      model: modelSpec,
+      dryRun: noProcess,
+      preview,
     });
-    saveHeadlessLaunch(td, ticket.id, codeRepo, headless);
-    launch = { skipped: !headless.ok, reason: headless.ok ? 'headless' : headless.reason, host };
+    if (res.ok) {
+      subagent = res;
+      modeReason = `原生子智能体：${selection.reason}`;
+    } else {
+      attempts.push({ host, reason: res.reason || '子智能体工作树创建失败' });
+      if (explicitMode === 'subagent') {
+        const err = new Error(`subagent 模式启动失败：${res.reason}`);
+        err.code = 'BAD_DISPATCH';
+        throw err;
+      }
+      // 顺延：同宿主 headless（如果配置了），否则人工兜底。
+      let fallback = null;
+      if (hasHeadlessCommand(host, cfg.hosts[host])) {
+        try {
+          fallback = selectDispatchMode({
+            td,
+            mode: 'headless',
+            host,
+            routerHost: opts.routerHost || '',
+            text,
+            paths,
+            exclude: opts.exclude || [],
+            load: opts.load || {},
+            quota: opts.quota,
+            tier: opts.tier,
+            background: (id, hostCfg) => hasHeadlessCommand(id, hostCfg),
+          });
+        } catch {
+          fallback = null;
+        }
+      }
+      if (fallback) {
+        mode = 'headless';
+        routing = fallback.routing;
+        modeReason = `subagent 不可用（${res.reason}），改用 headless`;
+      } else {
+        mode = 'manual';
+        modeReason = `subagent 不可用（${res.reason}），没有可后台的宿主`;
+      }
+    }
   }
 
-  const briefFile = headless?.briefFile || writeWorkerBrief({
-    ...brief, td, host, cwd: repo, promptFile, teamCli,
-  });
-  if (!opts.launch && doSpawn && canNativeOpen) {
-    launch = openHosts(repo, registry, {
-      host: host === 'both' ? 'both' : host,
-      spawn: true,
-    });
-  } else if (!opts.launch) {
-    launch = {
-      skipped: true,
-      reason: dryRun
-        ? 'dry-run / TEAM_OPEN_DRY'
-        : PASTE_HOSTS.has(host) || !canNativeOpen
-          ? 'host_cannot_open_window'
-          : 'spawn_disabled',
-      host,
-    };
+  if (mode === 'headless') {
+    const chain = runHeadlessChain(routing);
+    attempts.push(...chain.failures);
+    if (chain.ok) {
+      headless = { ...chain.res, attempts: [...attempts], selected: chain.host };
+      host = chain.host;
+      if (chain.host !== selection.host) {
+        modeReason = `headless 按排名顺延到 ${chain.host}：${attempts.map((a) => `${a.host}(${a.reason})`).join('；')}`;
+      } else {
+        modeReason = `后台 CLI：${selection.reason}`;
+      }
+    } else if (explicitMode === 'headless') {
+      const err = new Error(`headless 启动失败：${chain.failures.map((f) => `${f.host}(${f.reason})`).join('；')}`);
+      err.code = 'BAD_DISPATCH';
+      err.attempts = chain.failures;
+      throw err;
+    } else {
+      mode = 'manual';
+      modeReason = `没有可后台的宿主：${chain.failures.map((f) => `${f.host}(${f.reason})`).join('；')}`;
+      host = selection.host || host;
+    }
   }
-  // dry-run 不写 ~/.handoff，也不落任何 .team 状态（由外层 dispatchTicket 回滚）。
-  const handoff = dryRun ? null : writeTicketHandoff({
-    repo,
+
+  if (windowRequested) {
+    mode = 'manual';
+    modeReason = selection.reason;
+    if (noProcess) {
+      windowSpawn = { requested: true, opened: false, reason: preview ? 'dry-run' : 'TEAM_OPEN_DRY', host };
+    } else if (canOpenWindow(host)) {
+      const reg = registry || materializeSessionPacks(
+        repo,
+        [{ id: workerId, label: sessionLabel, role: 'L3_executor', promptHint }],
+        { promptExtra: routerExtra({ ticket, workerId, host, mode, reason: modeReason, routing }) },
+      );
+      const opened = openHosts(repo, reg, { host: host === 'both' ? 'both' : host, spawn: true });
+      windowSpawn = { requested: true, opened: true, host, launches: opened.launches };
+    } else {
+      windowSpawn = { requested: true, opened: false, host, reason: `${host} 不能开窗` };
+    }
+  }
+
+  // 最终宿主/模式可能与初选不同（顺延或降级）：刷新工作包里的派工说明。
+  if (!preview && (host !== initialHost || mode !== initialMode)) {
+    registry = materializeSessionPacks(
+      repo,
+      [{ id: workerId, label: sessionLabel, role: 'L3_executor', promptHint }],
+      { promptExtra: routerExtra({ ticket, workerId, host, mode, reason: modeReason, routing }) },
+    );
+    pack = registry.sessions[0];
+  }
+
+  let briefFile = headless?.briefFile || subagent?.briefFile;
+  if (!briefFile) {
+    briefFile = preview
+      ? workerBriefPath(td, assigned)
+      : writeWorkerBrief({
+        ...brief, td, host, cwd: subagent?.cwd || repo, promptFile, teamCli,
+      });
+  }
+
+  const handoff = preview || mode !== 'manual' || windowSpawn?.opened
+    ? null
+    : writeTicketHandoff({ repo, host, ticket: assigned, workerId, sessionLabel, promptFile });
+
+  const execution = {
+    mode,
     host,
-    ticket: assigned,
-    workerId,
-    sessionLabel,
+    reason: modeReason,
     promptFile,
-  });
+    briefFile,
+    cwd: subagent?.cwd || headless?.cwd || repo,
+    codeRepo: opts.codeRepo || repo,
+    at: nowIso(),
+    ...(subagent ? { subagent: { promptFile: subagent.promptFile, cwd: subagent.cwd, branch: subagent.branch } } : {}),
+    ...(headless ? { headless: { cwd: headless.cwd, branch: headless.branch, log: headless.log || '' } } : {}),
+    ...(windowSpawn ? { window: { opened: windowSpawn.opened } } : {}),
+  };
+  if (!preview) {
+    if (headless) saveHeadlessLaunch(td, ticket.id, opts.codeRepo || repo, headless);
+    saveTicketExecution(td, ticket.id, execution);
+  }
 
-  const needsPaste = headless?.ok ? false :
-    PASTE_HOSTS.has(host) ||
-    launch?.skipped ||
-    launch?.launches?.skipped ||
-    !canNativeOpen;
+  reportTicket(td, {
+    ticketId: ticket.id,
+    kind: 'note',
+    summary: `Worker「${sessionLabel}」已派往 ${host}（${mode}）`.slice(0, 200),
+  });
 
   const ticketLabel = `「${sessionLabel}」（${ticket.id}）`;
   let humanNext;
-  if (headless?.ok) {
-    const start = dryRun ? '已预演后台派工' : '已提交后台启动';
-    const naming = headless.sessionTitle.status === 'pm-only' ? '。标题已记录在 PM' : '';
+  if (subagent?.ok) {
+    humanNext = `${ticketLabel}已备好 ${host} 原生子智能体工作包，Router 用 subagent 按 ${subagent.promptFile} 启动，无需开窗或人工粘贴。`;
+  } else if (headless?.ok) {
+    const start = preview ? '已预演后台派工' : '已提交后台启动';
+    const naming = headless.sessionTitle?.status === 'pm-only' ? '。标题已记录在 PM' : '';
     humanNext = `${ticketLabel}${start}到 ${host}${naming}。`;
-  } else if (needsPaste) {
-    humanNext = `${ticketLabel}请在 ${host} 新开同名 Worker 会话，粘贴工作包 ${promptFile} 中的指令。`;
-  } else {
+  } else if (windowSpawn?.opened) {
     humanNext = `${ticketLabel}已请求 ${host} 打开 Worker 窗口。`;
+  } else if (windowSpawn?.requested) {
+    humanNext = `${ticketLabel}无法在 ${host} 开窗（${windowSpawn.reason || '宿主不支持'}）；降级人工：请在可用宿主新开同名 Worker 会话，粘贴工作包 ${promptFile} 中的指令。`;
+  } else {
+    humanNext = `${ticketLabel}降级人工（${modeReason}）：请在 ${host} 新开同名 Worker 会话，粘贴工作包 ${promptFile} 中的指令。`;
   }
+
+  const currentTicket = preview
+    ? assigned
+    : loadTickets(td).tickets.find((item) => item.id === ticket.id) || assigned;
 
   const proof = {
     ok: true,
     action: 'ticket.dispatch',
     role: 'router',
     routerMustNotImplement: true,
-    ticket: assigned,
+    ticket: currentTicket,
     worker: {
       id: workerId,
       sessionLabel,
@@ -358,14 +542,40 @@ function dispatchTicketInner(repo, td, opts = {}) {
       cursorWorkspace: pack?.cursorWorkspace || null,
     },
     host,
+    mode,
+    modeReason,
+    modeSkipped: selection.skipped || [],
+    routerHost: selection.routerHost || '',
     routing,
     tier: tierInfo,
     model: modelSpec,
+    subagent: subagent
+      ? {
+        promptFile: subagent.promptFile,
+        prompt: subagent.prompt,
+        cwd: subagent.cwd,
+        briefFile: subagent.briefFile,
+        workerId: subagent.workerId,
+        ticketId: ticket.id,
+        host: subagent.host,
+        branch: subagent.branch,
+        next: subagent.next,
+      }
+      : null,
     headless,
-    dryRun,
-    spawn: doSpawn && canNativeOpen,
-    launch,
+    headlessAttempts: attempts,
+    execution,
+    dryRun: preview,
+    noProcess,
+    spawn: Boolean(windowSpawn?.opened),
+    spawnProof: windowSpawn,
+    launch: subagent
+      ? { skipped: true, reason: 'subagent（不开窗）', host }
+      : headless
+        ? { skipped: false, reason: 'headless', host }
+        : { skipped: true, reason: modeReason, host },
     handoff,
+    needsPaste: mode === 'manual' && !windowSpawn?.opened,
     humanNext,
     routerDuty: [
       'team status --json',
@@ -374,11 +584,13 @@ function dispatchTicketInner(repo, td, opts = {}) {
     ],
   };
 
-  fs.writeFileSync(
-    path.join(td, 'dispatch-proof.json'),
-    JSON.stringify(proof, null, 2) + '\n',
-    'utf8',
-  );
+  if (!preview) {
+    fs.writeFileSync(
+      path.join(td, 'dispatch-proof.json'),
+      JSON.stringify(proof, null, 2) + '\n',
+      'utf8',
+    );
+  }
   return proof;
 }
 
@@ -423,16 +635,17 @@ function restoreTeam(td, snap) {
 }
 
 /**
- * Router one-shot dispatch。dry-run 真正不落盘：跑完把 .team 恢复原状，
- * 只返回将要发生的派工凭证（宿主、理由、工作包路径）。
+ * Router one-shot dispatch。只有 --dry-run 才真正不落盘：跑完把 .team 恢复原状，
+ * 不建工作树、不启动进程、不写 ~/.handoff，只返回将要发生的派工凭证。
+ * TEAM_OPEN_DRY=1 仅抑制进程/工作树（测试与排查用），状态照常落盘。
  */
 export function dispatchTicket(repo, td, opts = {}) {
-  const dry = Boolean(opts.dryRun) || process.env.TEAM_OPEN_DRY === '1';
+  const dry = Boolean(opts.dryRun);
   if (!dry) return dispatchTicketInner(repo, td, opts);
   const snap = snapshotTeam(td);
   try {
     const proof = dispatchTicketInner(repo, td, opts);
-    return { ...proof, dryRun: true, dryRunNote: '预演：.team 状态已回滚，未创建工单与工作包' };
+    return { ...proof, dryRun: true, dryRunNote: '预演：.team 状态已回滚，未创建工单、工作树或交接文件' };
   } finally {
     restoreTeam(td, snap);
   }
@@ -444,9 +657,9 @@ function workerWriteSet(td, ticket) {
 
 /**
  * 改派：把工单交给下一个可用宿主（排除历史上用过的宿主），复用原 Ticket。
- * Worker 回写额度失败（403 / 额度不足）时由 ticket report 自动调用。
+ * Worker 回写额度失败（403 / 额度不足）时由 ticket report 自动调用；沿用同一模式选择顺序。
  */
-export function rerouteTicket(repo, td, { ticketId, exclude = [], dryRun = false, spawn = true, quota, launch } = {}) {
+export function rerouteTicket(repo, td, { ticketId, exclude = [], dryRun = false, spawn = false, quota, mode = '', routerHost = '', launch } = {}) {
   const store = loadTickets(td);
   const t = store.tickets.find((x) => x.id === ticketId);
   if (!t) {
@@ -467,13 +680,17 @@ export function rerouteTicket(repo, td, { ticketId, exclude = [], dryRun = false
     dryRun,
     spawn,
     quota,
-    launch: launch ?? Boolean(t.launch),
-    codeRepo: t.launch?.codeRepo,
+    mode: mode || (launch ? 'headless' : 'auto'),
+    routerHost,
+    codeRepo: t.execution?.codeRepo || t.launch?.codeRepo,
   });
 }
 
-/** 原地重启：同一宿主、同一工作树（保留已有改动）重新拉起 Worker，提示其接着做。 */
-export function relaunchTicket(repo, td, { ticketId, dryRun = false } = {}) {
+/**
+ * 原地重启：同一宿主、同一工作树（保留已有改动）重新拉起 Worker，提示其接着做。
+ * subagent 模式不启动进程，只重新返回子智能体启动参数。
+ */
+export function relaunchTicket(repo, td, { ticketId, dryRun = false, mode = '', routerHost = '' } = {}) {
   const store = loadTickets(td);
   const t = store.tickets.find((x) => x.id === ticketId);
   if (!t || !t.assignment) {
@@ -481,19 +698,94 @@ export function relaunchTicket(repo, td, { ticketId, dryRun = false } = {}) {
     err.code = 'BAD_TICKET';
     throw err;
   }
-  const host = t.assignment.host || (t.hostHistory || []).at(-1);
+  const recordedMode = t.execution?.mode || 'headless';
+  const want = String(mode || recordedMode).trim().toLowerCase();
+  const host = t.execution?.host || t.assignment.host || (t.hostHistory || []).at(-1);
+  const hostCfg = loadHosts(td).hosts[host] || {};
   const workerId = t.assignment.workerId;
   const promptFile = path.join(td, 'dsh-open', `${workerId}.md`);
-  const hostCfg = loadHosts(td).hosts[host] || {};
   const writeSet = workerWriteSet(td, t);
   const tierInfo = inferTier({ text: `${t.title} ${t.goal || ''}`, paths: [] });
   const model = selectModel(hostCfg, t.assignment.tier || tierInfo.tier);
-  const codeRepo = t.launch?.codeRepo || repo;
+  const codeRepo = t.execution?.codeRepo || t.launch?.codeRepo || repo;
+  const brief = { ticket: t, writeSet };
+
+  if (want === 'subagent') {
+    const res = launchSubagent({
+      host,
+      hostCfg,
+      links: loadHosts(td).worktreeLinks || [],
+      ticketId,
+      workerId,
+      sessionLabel: t.assignment.sessionLabel || t.title,
+      promptFile,
+      brief,
+      td,
+      codeRepo,
+      teamCli,
+      preview: Boolean(dryRun),
+    });
+    if (!dryRun && res.ok) {
+      saveTicketExecution(td, ticketId, {
+        mode: 'subagent',
+        host,
+        reason: `relaunch（${routerHost || 'hosts.json'}）`,
+        promptFile,
+        briefFile: res.briefFile,
+        codeRepo,
+        at: nowIso(),
+        subagent: { promptFile: res.promptFile, cwd: res.cwd, branch: res.branch },
+      });
+    }
+    if (!dryRun) reportTicket(td, { ticketId, kind: 'note', summary: `relaunch subagent in ${res.cwd || '?'}`.slice(0, 200) });
+    return {
+      ...res,
+      action: 'ticket.relaunch',
+      mode: 'subagent',
+      host,
+      promptFile: res.promptFile,
+      briefFile: res.briefFile,
+      subagent: {
+        promptFile: res.promptFile,
+        prompt: res.prompt,
+        cwd: res.cwd,
+        briefFile: res.briefFile,
+        workerId,
+        ticketId,
+        next: res.next,
+      },
+      sessionTitle: { title: workerSessionTitle(t.assignment.sessionLabel, ticketId), via: 'pm', status: 'planned' },
+    };
+  }
+
   const res = launchWorker({
-    host, hostCfg, model, ticketId, workerId, sessionLabel: t.assignment.sessionLabel || t.title, promptFile, td,
-    brief: { ticket: t, writeSet }, codeRepo, teamCli, dryRun, links: loadHosts(td).worktreeLinks || [],
+    host,
+    hostCfg,
+    model,
+    ticketId,
+    workerId,
+    sessionLabel: t.assignment.sessionLabel || t.title,
+    promptFile,
+    td,
+    brief,
+    codeRepo,
+    teamCli,
+    preview: Boolean(dryRun),
+    links: loadHosts(td).worktreeLinks || [],
   });
-  if (!dryRun) saveHeadlessLaunch(td, ticketId, codeRepo, res);
-  reportTicket(td, { ticketId, kind: 'note', summary: `relaunch ${host} in ${res.cwd || '?'}`.slice(0, 200) });
-  return res;
+  if (!dryRun && res.ok) {
+    saveHeadlessLaunch(td, ticketId, codeRepo, res);
+    saveTicketExecution(td, ticketId, {
+      mode: 'headless',
+      host,
+      reason: 'relaunch',
+      promptFile,
+      briefFile: res.briefFile,
+      codeRepo,
+      at: nowIso(),
+      headless: { cwd: res.cwd, branch: res.branch, log: res.log || '' },
+    });
+    reportTicket(td, { ticketId, kind: 'note', summary: `relaunch ${host} in ${res.cwd || '?'}`.slice(0, 200) });
+  }
+  return { ...res, action: 'ticket.relaunch', mode: 'headless', host };
 }

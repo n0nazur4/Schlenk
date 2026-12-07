@@ -17,6 +17,8 @@ import { loadHistory, recordSnapshots, burnFor } from './quota-history.mjs';
 export const DEFAULT_HOSTS = {
   version: 1,
   quotaFile: '',
+  /** 负责派工的 Router 宿主；只有它声明 nativeSubagent: true 时才走原生子智能体模式。默认空，不自动假设宿主。 */
+  routerHost: '',
   /** 建 Worker 工作树时从主仓链接过去的未跟踪大目录（相对代码仓根），如 ["assets/robots"] */
   worktreeLinks: [],
   hosts: {
@@ -26,6 +28,7 @@ export const DEFAULT_HOSTS = {
       tags: ['后端', '线程', '并发', '重构', '测试', '打包', '构建', '性能', 'bug', '修复', 'backend', 'refactor', 'test', 'build', 'node', 'python'],
       context: 400000,
       canOpenWindow: false,
+      nativeSubagent: false,
       parallel: 2,
       model: { id: 'gpt-5-codex', inPrice: 1.25, outPrice: 10, currency: 'USD', unit: '1M tokens' },
       // 同宿主按任务难度选模型档：轻量任务用便宜档，整合/迁移/发布才用强档。
@@ -42,6 +45,7 @@ export const DEFAULT_HOSTS = {
       tags: ['ui', '界面', '前端', '交互', '可视化', '布局', '样式', '设计', '向导', '面板', 'frontend', 'react', 'qt'],
       context: 200000,
       canOpenWindow: true,
+      nativeSubagent: false,
       parallel: 2,
       model: { id: 'cursor-auto', inPrice: 0, outPrice: 0, currency: 'USD', unit: '订阅' },
       harness: { canRun: true, canEdit: true, canOpenWindow: true, supportsImages: true, reliability: 0.8 },
@@ -52,6 +56,7 @@ export const DEFAULT_HOSTS = {
       tags: ['渲染', '3d', '图形', '文档', '文案', '翻译', '批量', 'render', 'docs'],
       context: 200000,
       canOpenWindow: false,
+      nativeSubagent: false,
       parallel: 2,
       model: { id: 'glm-5', inPrice: 0, outPrice: 0, currency: 'CNY', unit: 'Coding Plan' },
       // Coding Plan 周积分之外的手工额度（ai-pet 快照看不到）；tokens 用完把它改成 0
@@ -64,6 +69,7 @@ export const DEFAULT_HOSTS = {
       tags: ['小改动', '多处', '脚本', '配置', '启动', '路径', '兜底', 'cli', 'script', 'config'],
       context: 128000,
       canOpenWindow: true,
+      nativeSubagent: false,
       parallel: 2,
       model: { id: 'deepseek-chat', inPrice: 2, outPrice: 8, currency: 'CNY', unit: '1M tokens' },
       harness: { canRun: true, canEdit: true, canOpenWindow: true, supportsImages: false, reliability: 0.75 },
@@ -74,6 +80,7 @@ export const DEFAULT_HOSTS = {
       tags: ['架构', '设计', '审查', '疑难', '多文件', '规划', 'review', 'architecture'],
       context: 1000000,
       canOpenWindow: false,
+      nativeSubagent: false,
       parallel: 1,
       model: { id: 'claude-opus', inPrice: 5, outPrice: 25, currency: 'USD', unit: '1M tokens' },
       harness: { canRun: true, canEdit: true, canOpenWindow: false, supportsImages: true, reliability: 0.85 },
@@ -334,8 +341,9 @@ export function estimateCostCny(host, text, cfg, priceFactor = 1) {
  * @param {string[]} [p.exclude] 不考虑的宿主（如刚因额度失败的）
  * @param {Record<string,number>} [p.load] 本批已分配到各宿主的工单数（并行打散）
  * @param {{snapshots:object}} [p.quota] 预读的额度快照（测试注入）
+ * @param {(id:string, host:object) => boolean} [p.filterHost] 只保留满足条件的宿主（如必须能后台启动）
  */
-export function routeHost({ td, text, paths = [], exclude = [], load = {}, quota, tier, now = Date.now() }) {
+export function routeHost({ td, text, paths = [], exclude = [], load = {}, quota, tier, now = Date.now(), filterHost }) {
   const cfg = loadHosts(td);
   const q = quota || loadQuotaSnapshots(cfg);
   // 每次路由采样一次，供消耗速度/runway 估计；测试注入的快照也会进入临时目录。
@@ -351,6 +359,7 @@ export function routeHost({ td, text, paths = [], exclude = [], load = {}, quota
   const ranking = [];
   for (const [id, host] of Object.entries(cfg.hosts)) {
     if (exclude.includes(id)) continue;
+    if (filterHost && !filterHost(id, host)) continue;
     const model = selectModel(host, tierInfo.tier);
     const cap = capabilityScore(host, text);
     const modelCap = capabilityScore({ tags: model.tags || [] }, text);
@@ -448,7 +457,10 @@ export function routeHost({ td, text, paths = [], exclude = [], load = {}, quota
     const retryAt = resets.length ? Math.min(...resets) : null;
     const retryInMin = retryAt ? Math.max(0, Math.round((retryAt - now) / 60000)) : null;
     const when = retryAt ? `；最早 ${new Date(retryAt).toLocaleString('zh-CN', { hour12: false })}（约 ${retryInMin} 分钟后）恢复` : '';
-    const err = new Error('没有额度可用的宿主：' + ranking.map((r) => `${r.host}(${r.quota.note})`).join('；') + when);
+    const detail = ranking.length
+      ? `没有额度可用的宿主：${ranking.map((r) => `${r.host}(${r.quota.note})`).join('；')}`
+      : '没有符合条件的宿主（额度或执行能力过滤后为空）';
+    const err = new Error(detail + when);
     err.code = 'NO_HOST';
     err.retryAt = retryAt;
     err.retryInMin = retryInMin;
@@ -476,5 +488,166 @@ export function routeHost({ td, text, paths = [], exclude = [], load = {}, quota
     tierInfo,
     needs,
     retryAt: null,
+  };
+}
+
+/** 派工执行模式：auto 依次尝试 subagent → headless → manual。 */
+export const DISPATCH_MODES = Object.freeze(['auto', 'subagent', 'headless', 'manual']);
+
+export function normalizeDispatchMode(mode) {
+  const value = String(mode || 'auto').trim().toLowerCase();
+  if (!DISPATCH_MODES.includes(value)) {
+    const err = new Error(`--mode 只能是 ${DISPATCH_MODES.join('|')}，收到 ${JSON.stringify(mode)}`);
+    err.code = 'BAD_MODE';
+    throw err;
+  }
+  return value;
+}
+
+/** 显式 --host 是具体宿主；auto / generic / both 视为「让路由决定」。 */
+function explicitHost(host) {
+  const value = String(host || '').trim().toLowerCase();
+  return value && !['auto', 'generic', 'both'].includes(value) ? value : '';
+}
+
+/** subagent 模式候选：routerHost 声明 nativeSubagent，额度可用且未超出 parallel。 */
+function subagentCandidate({ cfg, requestedHost, routerHost, exclude = [], quota, load, now }) {
+  const id = String(routerHost || cfg.routerHost || '').trim().toLowerCase();
+  if (!id) return { ok: false, reason: '未配置 routerHost（hosts.json 顶层 routerHost 或 --router-host）' };
+  if (exclude.includes(id)) return { ok: false, reason: `routerHost=${id} 已在本工单宿主历史里` };
+  const host = cfg.hosts[id];
+  if (!host) return { ok: false, reason: `routerHost=${id} 不在 hosts.json` };
+  if (host.nativeSubagent !== true) return { ok: false, reason: `${id} 未声明 nativeSubagent: true` };
+  if (requestedHost && requestedHost !== id) {
+    return { ok: false, reason: `显式 --host=${requestedHost} 与 routerHost=${id} 不一致` };
+  }
+  const state = hostQuota(host, quota.snapshots, cfg, now);
+  if (state.state === 'exhausted') return { ok: false, reason: `${id} 额度不可用：${state.note}` };
+  const cap = Math.max(1, Number(host.parallel) || 1);
+  const used = Number(load[id]) || 0;
+  if (used >= cap) return { ok: false, reason: `${id} 并发已满 ${used}/${cap}` };
+  return {
+    ok: true,
+    host: id,
+    quota: state,
+    reason: `routerHost=${id} 声明 nativeSubagent，${state.note}，并发 ${used}/${cap}`,
+  };
+}
+
+/**
+ * 选派工执行模式与宿主。auto 的顺序固定：subagent → headless → manual。
+ *
+ * @param {object} p
+ * @param {string} p.td
+ * @param {'auto'|'subagent'|'headless'|'manual'} [p.mode]
+ * @param {string} [p.host] 显式宿主；auto/generic 时交给路由
+ * @param {string} [p.routerHost] 覆盖 hosts.json 的 routerHost
+ * @param {(id:string, host:object) => boolean} [p.background] 宿主是否有可后台执行的 headless 命令
+ * @param {boolean} [p.skipSubagent] 跳过 subagent（subagent 启动失败后的顺延）
+ */
+export function selectDispatchMode({
+  td,
+  mode = 'auto',
+  host = '',
+  routerHost = '',
+  text = '',
+  paths = [],
+  exclude = [],
+  load = {},
+  quota,
+  tier,
+  background = () => true,
+  skipSubagent = false,
+  now = Date.now(),
+} = {}) {
+  const want = normalizeDispatchMode(mode);
+  const cfg = loadHosts(td);
+  const requestedHost = explicitHost(host);
+  const q = quota || loadQuotaSnapshots(cfg);
+  const skipped = [];
+  const sub = subagentCandidate({ cfg, requestedHost, routerHost, exclude, quota: q, load, now });
+  if (!sub.ok) skipped.push({ mode: 'subagent', reason: sub.reason });
+  const routerHostId = String(routerHost || cfg.routerHost || '').trim().toLowerCase();
+
+  const tryHeadless = () => {
+    // 显式宿主只考虑它自己；否则在全部宿主里按能力/额度排名。
+    const excluded = new Set(exclude);
+    if (requestedHost) {
+      for (const id of Object.keys(cfg.hosts)) if (id !== requestedHost) excluded.add(id);
+    }
+    try {
+      const routing = routeHost({
+        td,
+        text,
+        paths,
+        tier,
+        quota: q,
+        exclude: [...excluded],
+        load,
+        now,
+        filterHost: (id, cfgHost) => background(id, cfgHost),
+      });
+      return { ok: true, routing };
+    } catch (e) {
+      return { ok: false, reason: e.message, code: e.code };
+    }
+  };
+
+  if (want === 'manual') {
+    return {
+      mode: 'manual',
+      host: requestedHost || sub.host || routerHostId || 'generic',
+      routerHost: routerHostId,
+      reason: '显式 manual：请人工新开 Worker 会话',
+      skipped,
+    };
+  }
+
+  if (want === 'subagent') {
+    if (sub.ok) return { mode: 'subagent', host: sub.host, routerHost: sub.host, reason: sub.reason, quota: sub.quota, skipped };
+    const err = new Error(`subagent 模式不可用：${sub.reason}`);
+    err.code = 'BAD_MODE';
+    throw err;
+  }
+
+  if (want === 'headless') {
+    const picked = tryHeadless();
+    if (!picked.ok) {
+      const err = new Error(`headless 模式无可用宿主：${picked.reason}`);
+      err.code = picked.code || 'NO_HOST';
+      throw err;
+    }
+    return {
+      mode: 'headless',
+      host: picked.routing.host,
+      routerHost: routerHostId,
+      routing: picked.routing,
+      reason: picked.routing.reason,
+      skipped,
+    };
+  }
+
+  // auto：subagent 优先，其次 headless，最后 manual。
+  if (!skipSubagent && sub.ok) {
+    return { mode: 'subagent', host: sub.host, routerHost: sub.host, reason: sub.reason, quota: sub.quota, skipped };
+  }
+  const picked = tryHeadless();
+  if (picked.ok) {
+    return {
+      mode: 'headless',
+      host: picked.routing.host,
+      routerHost: routerHostId,
+      routing: picked.routing,
+      reason: picked.routing.reason,
+      skipped,
+    };
+  }
+  skipped.push({ mode: 'headless', reason: picked.reason });
+  return {
+    mode: 'manual',
+    host: requestedHost || 'generic',
+    routerHost: routerHostId,
+    reason: `没有可后台的宿主：${picked.reason}`,
+    skipped,
   };
 }

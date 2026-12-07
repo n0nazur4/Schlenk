@@ -370,13 +370,14 @@ export function dispatchModules(repo, td, opts = {}) {
       worker: mod.workerId || `w-${mod.id}`,
       session: mod.title,
       host: opts.host || 'generic',
+      routerHost: opts.routerHost,
+      mode: opts.mode || (opts.launch ? 'headless' : 'auto'),
       parent: 'pm',
       tier: opts.tier,
       dryRun: !!opts.dryRun,
-      spawn: opts.spawn !== false,
+      spawn: opts.spawn === true,
       load,
       quota: opts.quota,
-      launch: !!opts.launch,
       codeRepo: opts.codeRepo,
     });
     load[proof.host] = (load[proof.host] || 0) + 1;
@@ -396,6 +397,10 @@ export function dispatchModules(repo, td, opts = {}) {
       briefFile: proof.worker.briefFile,
       humanNext: proof.humanNext,
       host: proof.host,
+      mode: proof.mode,
+      modeReason: proof.modeReason,
+      subagent: proof.subagent,
+      headless: proof.headless ? { ok: proof.headless.ok, cwd: proof.headless.cwd, log: proof.headless.log } : null,
       routing: proof.routing ? proof.routing.reason : undefined,
     });
   }

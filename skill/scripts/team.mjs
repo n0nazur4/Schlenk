@@ -122,12 +122,15 @@ function usage() {
   add --id <id> --title <t> --role L2_workstream|L3_executor --parent <id> [--write a,b]
   engage new|out|deliver|in|list|start|returned
   ticket create|list|assign|report|ask-sponsor|dispatch [--tier light|standard|deep] [--dry-run]
-  ticket relaunch --id T-001 [--dry-run]      # 同一宿主、同一工作树原地重启（保留已有改动）
+  ticket dispatch --title "..." [--goal "..."] [--mode auto|subagent|headless|manual]
+                            # 默认 auto：原生子智能体 → 后台 CLI → 人工兜底；默认不开窗
+  ticket relaunch --id T-001 [--mode ...] [--dry-run]   # 同一宿主、同一工作树原地重启
+  ticket reroute --id T-001 [--mode ...] [--dry-run]    # 额度失败自动改派（同一模式顺序）
   parallel plan|arrange [--base dir] [--no-worktree] [--nodes a,b]
   intake --goal "..." [--accept "..."] [--non-goal "..."] [--verdict do|narrow|dont]
   scan
   modules plan --title "..." --deliverable "..." [--deps a,b]
-  modules list|dispatch [--tier light|standard|deep] [--ids a,b] [--force]|cancel
+  modules list|dispatch [--mode auto|subagent|headless|manual] [--tier ...] [--ids a,b] [--force]|cancel
                            # 默认只派依赖已 done/canceled 的模块；--ids 限定范围；--force 解除依赖门
   decide feasibility|request|accept|manager|show|set
   decide manager --ticket T-001 [--session <Codex UUID>]
@@ -224,12 +227,14 @@ function cmdTicket(repo, args) {
       worker: argVal(args, '--worker') || undefined,
       session: argVal(args, '--session') || undefined,
       host: argVal(args, '--host') || 'generic',
+      routerHost: argVal(args, '--router-host') || undefined,
+      mode: argVal(args, '--mode') || '',
       parent: argVal(args, '--parent') || 'pm',
       paths,
       tier: argVal(args, '--tier') || undefined,
       ticketId: argVal(args, '--id') || undefined,
       dryRun: args.includes('--dry-run'),
-      spawn: !args.includes('--no-spawn'),
+      spawn: args.includes('--spawn'),
       launch: args.includes('--launch'),
       codeRepo: argVal(args, '--code-repo') || undefined,
     });
@@ -238,10 +243,18 @@ function cmdTicket(repo, args) {
     return;
   }
   if (sub === 'relaunch') {
-    const r = relaunchTicket(repo, td, { ticketId: argVal(args, '--id'), dryRun: args.includes('--dry-run') });
+    const r = relaunchTicket(repo, td, {
+      ticketId: argVal(args, '--id'),
+      dryRun: args.includes('--dry-run'),
+      mode: argVal(args, '--mode') || '',
+      routerHost: argVal(args, '--router-host') || '',
+    });
     console.log(JSON.stringify({
-      ok: r.ok, host: r.host, cwd: r.cwd, log: r.log, reason: r.reason, sessionTitle: r.sessionTitle,
+      ok: r.ok, action: r.action, mode: r.mode, host: r.host, cwd: r.cwd, log: r.log,
+      reason: r.reason, sessionTitle: r.sessionTitle, promptFile: r.promptFile,
+      briefFile: r.briefFile, subagent: r.subagent,
     }, null, 2));
+    if (!r.ok) process.exitCode = 2;
     return;
   }
   if (sub === 'reroute') {
@@ -250,9 +263,12 @@ function cmdTicket(repo, args) {
       ticketId: argVal(args, '--id'),
       exclude,
       dryRun: args.includes('--dry-run'),
-      spawn: !args.includes('--no-spawn'),
+      spawn: args.includes('--spawn'),
+      mode: argVal(args, '--mode') || '',
+      routerHost: argVal(args, '--router-host') || '',
     });
     console.log(JSON.stringify({ ok: true, ticket: proof.ticket.id, host: proof.host,
+      mode: proof.mode, modeReason: proof.modeReason, subagent: proof.subagent,
       reason: proof.routing?.reason, humanNext: proof.humanNext }, null, 2));
     return;
   }
@@ -282,10 +298,10 @@ function cmdTicket(repo, args) {
         const proof = rerouteTicket(repo, td, {
           ticketId: argVal(args, '--id'),
           dryRun: args.includes('--dry-run'),
-          spawn: !args.includes('--no-spawn'),
+          spawn: args.includes('--spawn'),
         });
-        console.log(JSON.stringify({ rerouted: true, host: proof.host, reason: proof.routing?.reason,
-          humanNext: proof.humanNext }, null, 2));
+        console.log(JSON.stringify({ rerouted: true, host: proof.host, mode: proof.mode,
+          reason: proof.routing?.reason, humanNext: proof.humanNext }, null, 2));
       } catch (e) {
         console.log(JSON.stringify({ rerouted: false, error: e.message }, null, 2));
       }
@@ -304,8 +320,12 @@ function cmdTicket(repo, args) {
     return;
   }
   console.error(`usage: team ticket create|list|assign|report|ask-sponsor|dispatch
-  dispatch --title "..." [--goal "..."] [--worker id] [--session 名] [--host codex|chatgpt|zcode|cursor|dsh]
+  dispatch --title "..." [--goal "..."] [--worker id] [--session 名] [--host auto|codex|dsh|cursor]
+           [--mode auto|subagent|headless|manual] [--router-host id] [--dry-run] [--spawn]
+  relaunch --id T-001 [--mode auto|subagent|headless|manual] [--dry-run]
+  reroute --id T-001 [--exclude host] [--mode ...] [--dry-run]
   report --kind ${REPORT_KINDS.join('|')} [--conclusion 一行] [--gap 一行] [--deliverable 路径]
+  默认 auto：原生子智能体 → 后台 CLI → 人工兜底；默认不开窗，--spawn 才保留旧开窗行为。
   禁止回灌日志或 diff。--attention 不会打断赞助人。`);
   process.exitCode = 1;
 }
@@ -807,9 +827,11 @@ function cmdModules(repo, args) {
   if (sub === 'dispatch') {
     console.log(JSON.stringify(dispatchModules(repo, teamDir(repo), {
       host: argVal(args, '--host') || 'generic',
+      routerHost: argVal(args, '--router-host') || undefined,
+      mode: argVal(args, '--mode') || '',
       tier: argVal(args, '--tier') || undefined,
       dryRun: args.includes('--dry-run'),
-      spawn: !args.includes('--no-spawn'),
+      spawn: args.includes('--spawn'),
       launch: args.includes('--launch'),
       codeRepo: argVal(args, '--code-repo') || undefined,
       ids: (argVal(args, '--ids') || '').split(',').map((s) => s.trim()).filter(Boolean),
