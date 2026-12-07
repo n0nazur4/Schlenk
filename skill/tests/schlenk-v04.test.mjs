@@ -289,12 +289,12 @@ test('Schlenk 3D routing funnel & Antigravity adapter: canRun veto, routerHost r
   const td = fs.mkdtempSync(path.join(os.tmpdir(), 'schlenk-route3d-'));
   t.after(() => fs.rmSync(td, { recursive: true, force: true }));
 
-  // 1. Task requiring commands/tests must hard-veto `zcode` (`canRun: false`) even when zcode is free
+  // 1. Task requiring commands/tests must hard-veto a host with `canRun: false` even when it is free
   fs.writeFileSync(path.join(td, 'hosts.json'), JSON.stringify({
     routerHost: 'antigravity',
     routerReservePercent: 15,
     hosts: {
-      zcode: { ...DEFAULT_HOSTS.hosts.zcode, manualQuota: [{ name: '免费套餐', tokens: 500_000_000, free: true }] },
+      zcode: { ...DEFAULT_HOSTS.hosts.zcode, harness: { ...DEFAULT_HOSTS.hosts.zcode.harness, canRun: false }, manualQuota: [{ name: '免费套餐', tokens: 500_000_000, free: true }] },
       antigravity: { ...DEFAULT_HOSTS.hosts.antigravity },
       codex: { ...DEFAULT_HOSTS.hosts.codex },
       cursor: { ...DEFAULT_HOSTS.hosts.cursor },

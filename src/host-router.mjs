@@ -51,8 +51,13 @@ export const DEFAULT_HOSTS = {
       canOpenWindow: true,
       nativeSubagent: false,
       parallel: 2,
-      model: { id: 'cursor-auto', inPrice: 0, outPrice: 0, currency: 'USD', unit: '订阅' },
-      harness: { canRun: true, canEdit: true, canOpenWindow: true, supportsImages: true, reliability: 0.8 },
+      model: { id: 'auto', inPrice: 0, outPrice: 0, currency: 'USD', unit: '订阅' },
+      models: [
+        { id: 'grok-4.7-low-fast', label: 'Grok 4.7 Low Fast', tier: 'light', priceFactor: 0.3, context: 200000, tags: ['小改动', '文案', '测试', '配置', 'docs', 'checklist'] },
+        { id: 'auto', label: 'Cursor Auto', tier: 'standard', priceFactor: 1, context: 200000, tags: ['ui', '界面', '前端', '交互', '布局', '样式', 'frontend', 'react'] },
+        { id: 'claude-sonnet-5-thinking-high', label: 'Claude Sonnet 5 Thinking', tier: 'deep', priceFactor: 1.5, context: 1000000, tags: ['架构', '重构', '多文件', '复杂交互', 'architecture'] },
+      ],
+      harness: { canRun: true, canEdit: true, canOpenWindow: true, supportsImages: true, reliability: 0.85 },
     },
     zcode: {
       label: 'Zcode（智谱 GLM）',
@@ -65,7 +70,7 @@ export const DEFAULT_HOSTS = {
       model: { id: 'glm-5', inPrice: 0, outPrice: 0, currency: 'CNY', unit: 'Coding Plan' },
       // Coding Plan 周积分之外的手工额度（ai-pet 快照看不到）；tokens 用完把它改成 0
       manualQuota: [{ name: '免费体验套餐', tokens: 300000000, free: true }],
-      harness: { canRun: false, canEdit: true, canOpenWindow: false, supportsImages: false, reliability: 0.7 },
+      harness: { canRun: true, canEdit: true, canOpenWindow: false, supportsImages: false, reliability: 0.78 },
     },
     dsh: {
       label: 'DSH（DeepSeek）',
