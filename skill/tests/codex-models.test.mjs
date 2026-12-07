@@ -199,7 +199,7 @@ test('codex dispatch spawn carries the worker model and stops when it is missing
   ], env);
   assert.notEqual(after.status, 0);
   assert.match(after.stderr, /还没选执行模型/);
-  assert.equal(ticketCount(dir), 1);
+  assert.equal(ticketCount(dir), 0, '预演回滚 .team：工单不落盘');
 
   const noRouter = json(dir, ['decide', 'set', '--clear-codex-router'], env);
   assert.equal(noRouter.codex, null);

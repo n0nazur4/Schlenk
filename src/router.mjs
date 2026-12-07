@@ -22,6 +22,15 @@ export const REPORT_KINDS = Object.freeze([
   'done',
 ]);
 
+/** 文档与看板用的阶段名 → 回写 kind，避免 `--kind canceled` 这类误用直接报错。 */
+export const REPORT_KIND_ALIASES = Object.freeze({
+  canceled: 'dropped',
+  cancelled: 'dropped',
+  'for-review': 'ready',
+  queued: 'waiting',
+  'in-progress': 'progress',
+});
+
 const TICKETS_FILE = 'tickets.json';
 const ASK_FILE = 'ask-sponsor.json';
 
@@ -121,6 +130,7 @@ export function createTicket(td, opts = {}) {
     id,
     title,
     goal: opts.goal || '',
+    ...(opts.readPath ? { readPath: opts.readPath } : {}),
     mandate: opts.mandate || 'sponsor-goal',
     nodeId: opts.nodeId || null,
     status: 'open',
@@ -186,7 +196,7 @@ const MAX_REPORTS = 8;
  */
 export function reportTicket(td, {
   ticketId,
-  kind,
+  kind: rawKind,
   summary,
   attention,
   conclusion,
@@ -194,13 +204,14 @@ export function reportTicket(td, {
   deliverable,
   stage,
 } = {}) {
+  const kind = REPORT_KIND_ALIASES[rawKind] || rawKind;
   if (!ticketId || !kind) {
     const err = new Error('report requires --id and --kind');
     err.code = 'BAD_TICKET';
     throw err;
   }
   if (!REPORT_KINDS.includes(kind)) {
-    const err = new Error(`invalid report kind: ${kind}; expect ${REPORT_KINDS.join('|')}`);
+    const err = new Error(`invalid report kind: ${rawKind}; expect ${REPORT_KINDS.join('|')}（或别名 ${Object.keys(REPORT_KIND_ALIASES).join('|')}）`);
     err.code = 'BAD_TICKET';
     throw err;
   }
@@ -361,6 +372,26 @@ export function askSponsor(td, { flush = true, peek = false } = {}) {
  * Sponsor queue is only explicit interrupts already stored in ask-sponsor.
  * Ready / blocked / progress tickets stay on the board and do not ping the sponsor.
  */
+/**
+ * Router 决策公告：追加到 .team/NOTES.md。
+ * 不写 BULLETIN.md —— 老版 CLI 整文件重写它，追加会被吞。
+ */
+export function appendNote(td, { text, by = 'manager' } = {}) {
+  const body = String(text || '').trim();
+  if (!body) {
+    const err = new Error('缺少公告内容：--text "..."');
+    err.code = 'NO_TEXT';
+    throw err;
+  }
+  const author = String(by || 'manager').trim() || 'manager';
+  const file = path.join(td, 'NOTES.md');
+  fs.mkdirSync(td, { recursive: true });
+  if (!fs.existsSync(file)) fs.writeFileSync(file, '# NOTES\n\n', 'utf8');
+  const at = nowIso();
+  fs.appendFileSync(file, `- ${at} · ${author}：${body}\n`, 'utf8');
+  return { ok: true, file, at, by: author, text: body };
+}
+
 export function buildTicketPersonQueue(td) {
   const ask = loadAskQueue(td);
   const items = [];

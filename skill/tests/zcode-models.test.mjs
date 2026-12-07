@@ -52,6 +52,13 @@ function agentFile(dir) {
   return path.join(dir, '.zcode', 'agents', 'pm-worker.md');
 }
 
+/** 预演回滚 .team 后 tickets.json 可能不存在：不存在按 0 计 */
+function ticketCount(dir) {
+  const file = path.join(dir, '.team', 'tickets.json');
+  if (!fs.existsSync(file)) return 0;
+  return JSON.parse(fs.readFileSync(file, 'utf8')).tickets.length;
+}
+
 function frontmatter(text) {
   const match = /^---\n([\s\S]*?)\n---\n$/.exec(text);
   assert.ok(match, text);
@@ -200,7 +207,7 @@ test('clearing the worker model deletes pm-worker.md and zcode dispatch stops', 
   assert.equal(cleared.zcode.worker, undefined);
   assert.equal(fs.existsSync(agentFile(dir)), false);
 
-  const ticketsBefore = JSON.parse(fs.readFileSync(path.join(dir, '.team', 'tickets.json'), 'utf8')).tickets.length;
+  const ticketsBefore = ticketCount(dir);
   const again = run(dir, [
     'ticket', 'dispatch',
     '--title', '继承',
@@ -212,10 +219,7 @@ test('clearing the worker model deletes pm-worker.md and zcode dispatch stops', 
   assert.match(again.stderr, /还没选执行模型/);
   assert.match(again.stderr, /--zcode-worker/);
   assert.match(again.stderr, /general-purpose/);
-  assert.equal(
-    JSON.parse(fs.readFileSync(path.join(dir, '.team', 'tickets.json'), 'utf8')).tickets.length,
-    ticketsBefore,
-  );
+  assert.equal(ticketCount(dir), ticketsBefore);
   const cursorAfter = json(dir, [
     'ticket', 'dispatch',
     '--title', '光标仍可派',

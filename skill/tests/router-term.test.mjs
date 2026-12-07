@@ -46,7 +46,8 @@ function fixture() {
   ok(['modules', 'plan', '--title', 'done-slice', '--deliverable', 'src/done.mjs']);
   ok(['status', '--json']);
   ok(['confirm']);
-  ok(['modules', 'dispatch', '--host', 'cursor', '--dry-run', '--no-spawn']);
+  // 不用 --dry-run：合入后预演会回滚 .team，工单不落盘；TEAM_OPEN_DRY=1 已抑制进程与工作树
+  ok(['modules', 'dispatch', '--host', 'cursor', '--no-spawn']);
   fs.writeFileSync(
     path.join(dir, '.team', 'dsh-open', 'chatter.md'),
     'WORKER_CHATTER_MARKER\n父会话转录如下：不要把这段带进下一任。\n',

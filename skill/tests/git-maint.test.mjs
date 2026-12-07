@@ -106,7 +106,9 @@ test('dispatch records a branch; status git is one line and not a diff', () => {
   assert.equal(snap.modules[0].branch, 'team/m-slice');
   const prompt = fs.readFileSync(dispatched.dispatched[0].promptFile, 'utf8');
   assert.match(prompt, /租约路径内改文件/);
-  assert.match(prompt, /提交信息由管理员收口/);
+  // 工作包与结构化工单一致：Worker 在工作树分支提交，提交信息以工单号开头（不再写「提交信息由管理员收口」）
+  assert.match(prompt, new RegExp(`在本工作树分支提交，提交信息以 "${dispatched.dispatched[0].ticketId}:" 开头。不要 push，不要合并到 main。`));
+  assert.doesNotMatch(prompt, /提交信息由管理员收口/);
 });
 
 test('git land rejects a module that is not decide-accept reached', () => {
@@ -162,8 +164,7 @@ test('git land merges only after reached, and a failing gate does not merge', ()
   assert.equal(landed.escalated, false);
   assert.equal(sha(dir, 'main'), landed.sha);
   assert.notEqual(landed.sha, before);
-  const landedFile = fs.readFileSync(path.join(dir, 'src', 'a.mjs'), 'utf8').replace(/\r\n/g, '\n');
-  assert.equal(landedFile, 'export const a = 1;\n');
+  assert.equal(fs.readFileSync(path.join(dir, 'src', 'a.mjs'), 'utf8').replace(/\r\n/g, '\n'), 'export const a = 1;\n');
   assert.equal(git(dir, ['log', '-1', '--format=%s']).stdout.trim(), 'land m-slice: 验收达到预期');
   const queue = JSON.parse(fs.readFileSync(path.join(dir, '.team', 'integrate-queue.json'), 'utf8'));
   assert.ok(queue.items.some((item) => item.nodeId === 'm-slice' && item.state === 'accepted'));

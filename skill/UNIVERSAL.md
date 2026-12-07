@@ -66,6 +66,12 @@ team ticket dispatch --title "淘宝选型" --goal "…" --session "淘宝选型
 - 派工那一次 takeover 是开会话，不是进度心跳。之后禁止用进度轮询刷桌宠。
 - 实现只发生在命名 Worker 会话。本会话派工前后都不实现、不改代码、不自己跑任务。回复里不要粘贴整份 `status --json`。
 
+### 派工 JSON 的代码背景
+
+派工工作包会指向结构化 JSON。有仓库内可用的 AOCI 索引时，JSON 的可选 `codeContext` 会附上范围内文件的职责、公开入口、约束与少量直接依赖。直接派工可用 `team ticket dispatch --paths src/main.mjs,lib/**` 声明写集。模块派工可用 `team modules plan --deliverable src/main.mjs` 指定单个现有仓库相对文件作为只读入口。
+
+Worker 在 JSON 指定的工作树中对照源码复核 AOCI 摘要。写权限以写集及有效租约为准。索引缺失、格式不支持或没有可用范围时，JSON 仍可正常使用。
+
 ### 任务板
 
 `team status --json` 的 `modules[]` 是子任务，`board.parent` 是目标。状态只用：
