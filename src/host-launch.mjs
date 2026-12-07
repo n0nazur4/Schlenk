@@ -209,7 +209,11 @@ export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLa
   if (!command?.length) {
     return { ok: false, reason: `宿主 ${host} 未配置 headless 命令`, sessionTitle: notLaunched };
   }
-  const wt = codeRepo ? ensureWorktree(codeRepo, workerId, 'HEAD', links) : { ok: true, cwd: path.dirname(td), branch: '', gitdir: '' };
+  let wt = codeRepo ? ensureWorktree(codeRepo, workerId, 'HEAD', links) : { ok: true, cwd: path.dirname(td), branch: '', gitdir: '' };
+  if (!wt.ok && codeRepo && /not a git repo/i.test(String(wt.reason || ''))) {
+    // 项目根不是 git 仓库时不建工作树，直接在 .team 的上级目录跑；否则非 git 项目的无界面派工完全不可用。
+    wt = { ok: true, cwd: path.dirname(td), branch: '', gitdir: path.dirname(td), fallback: 'no-git-repo' };
+  }
   if (!wt.ok) return { ok: false, reason: `工作树创建失败：${wt.reason}`, sessionTitle: notLaunched };
   const runs = path.join(td, 'runs');
   fs.mkdirSync(runs, { recursive: true });
@@ -244,6 +248,7 @@ export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLa
   const log = path.join(runs, `${workerId}.${host}.log`);
   const viaStdin = legacyStdin || argv.at(-1) === '-';
   const record = { ok: true, host, ticketId, workerId, cwd: wt.cwd, branch: wt.branch, log,
+    ...(wt.fallback ? { worktreeFallback: wt.fallback } : {}),
     ...(briefFile ? { briefFile } : {}),
     model: model?.id || hostCfg.model?.id || '', tier: model?.tier || '', effort: model?.effort || '',
     sessionTitle: { title, via, status: via === 'pm' ? 'pm-only' : dryRun ? 'planned' : 'requested' },

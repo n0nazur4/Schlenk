@@ -134,7 +134,7 @@ function writeTicketHandoff({ repo, host, ticket, workerId, sessionLabel, prompt
  *   spawn?: boolean,
  * }} opts
  */
-export function dispatchTicket(repo, td, opts = {}) {
+function dispatchTicketInner(repo, td, opts = {}) {
   const title = (opts.title || '').trim();
   if (!title) {
     const err = new Error('ticket dispatch requires --title');
@@ -314,7 +314,8 @@ export function dispatchTicket(repo, td, opts = {}) {
       host,
     };
   }
-  const handoff = writeTicketHandoff({
+  // dry-run 不写 ~/.handoff，也不落任何 .team 状态（由外层 dispatchTicket 回滚）。
+  const handoff = dryRun ? null : writeTicketHandoff({
     repo,
     host,
     ticket: assigned,
@@ -379,6 +380,62 @@ export function dispatchTicket(repo, td, opts = {}) {
     'utf8',
   );
   return proof;
+}
+
+/** dry-run 快照：记下 .team 现有文件内容（日志与超过 1MB 的大文件只记名字），派工结束后原样还原。 */
+function snapshotTeam(td) {
+  const files = new Map();
+  const walk = (dir, rel) => {
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const r = rel ? path.join(rel, e.name) : e.name;
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) { walk(p, r); continue; }
+      let size = 0;
+      try { size = fs.statSync(p).size; } catch { /* ignore */ }
+      if (/\.log$/i.test(e.name) || size > 1_000_000) files.set(r, null);
+      else files.set(r, fs.readFileSync(p));
+    }
+  };
+  walk(td, '');
+  return files;
+}
+
+function restoreTeam(td, snap) {
+  const walk = (dir, rel) => {
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of entries) {
+      const r = rel ? path.join(rel, e.name) : e.name;
+      const p = path.join(dir, e.name);
+      if (e.isDirectory()) { walk(p, r); continue; }
+      if (!snap.has(r)) { try { fs.rmSync(p, { force: true }); } catch { /* ignore */ } }
+    }
+  };
+  walk(td, '');
+  for (const [r, buf] of snap) {
+    if (buf === null) continue;
+    const p = path.join(td, r);
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, buf);
+  }
+}
+
+/**
+ * Router one-shot dispatch。dry-run 真正不落盘：跑完把 .team 恢复原状，
+ * 只返回将要发生的派工凭证（宿主、理由、工作包路径）。
+ */
+export function dispatchTicket(repo, td, opts = {}) {
+  const dry = Boolean(opts.dryRun) || process.env.TEAM_OPEN_DRY === '1';
+  if (!dry) return dispatchTicketInner(repo, td, opts);
+  const snap = snapshotTeam(td);
+  try {
+    const proof = dispatchTicketInner(repo, td, opts);
+    return { ...proof, dryRun: true, dryRunNote: '预演：.team 状态已回滚，未创建工单与工作包' };
+  } finally {
+    restoreTeam(td, snap);
+  }
 }
 
 function workerWriteSet(td, ticket) {

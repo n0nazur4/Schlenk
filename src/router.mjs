@@ -22,6 +22,15 @@ export const REPORT_KINDS = Object.freeze([
   'done',
 ]);
 
+/** 文档与看板用的阶段名 → 回写 kind，避免 `--kind canceled` 这类误用直接报错。 */
+export const REPORT_KIND_ALIASES = Object.freeze({
+  canceled: 'dropped',
+  cancelled: 'dropped',
+  'for-review': 'ready',
+  queued: 'waiting',
+  'in-progress': 'progress',
+});
+
 const TICKETS_FILE = 'tickets.json';
 const ASK_FILE = 'ask-sponsor.json';
 
@@ -161,7 +170,7 @@ const MAX_REPORTS = 8;
  */
 export function reportTicket(td, {
   ticketId,
-  kind,
+  kind: rawKind,
   summary,
   attention,
   conclusion,
@@ -169,13 +178,14 @@ export function reportTicket(td, {
   deliverable,
   stage,
 } = {}) {
+  const kind = REPORT_KIND_ALIASES[rawKind] || rawKind;
   if (!ticketId || !kind) {
     const err = new Error('report requires --id and --kind');
     err.code = 'BAD_TICKET';
     throw err;
   }
   if (!REPORT_KINDS.includes(kind)) {
-    const err = new Error(`invalid report kind: ${kind}; expect ${REPORT_KINDS.join('|')}`);
+    const err = new Error(`invalid report kind: ${rawKind}; expect ${REPORT_KINDS.join('|')}（或别名 ${Object.keys(REPORT_KIND_ALIASES).join('|')}）`);
     err.code = 'BAD_TICKET';
     throw err;
   }

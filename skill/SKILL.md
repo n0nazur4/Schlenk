@@ -40,6 +40,9 @@ team ticket report --id T-001 --kind ready \
 
 `writebacks[]` 只有 `ticketId`、`stage`、`conclusion`、`gap`、`deliverable`。多行、超长、`diff --git`、代码围栏会被拒绝。`--attention` 不会问赞助人。
 
+`--kind` 取值：`progress` / `waiting` / `ready` / `blocked` / `failed` / `dropped` / `note` / `done`。
+看板阶段名可当别名用：`canceled`→`dropped`、`for-review`→`ready`、`queued`→`waiting`、`in-progress`→`progress`。
+
 ## 派工
 
 ```bash
@@ -52,6 +55,22 @@ node <pm>/bin/team.mjs ticket dispatch \
 ```
 
 宿主不能开窗时，告诉赞助人：`请新开 Worker 会话粘贴` + `humanNext` / PROMPT 路径。然后只盯 status。
+
+### 值守条关联（`team link` 未实现）
+
+桌宠值守条读的是 `.team/local/board.json` 里任务的 `host` / `sessionId` / `sessionName`。
+**本 CLI 没有 `link` 命令**（`team` 用法里不存在），所以派工后不会自动关联，值守条会显示「暂无关联工单」。
+需要关联时，按桌宠的 schema 直接写 `.team/local/board.json`；项目里没有这个文件说明没接桌宠，这一步可以忽略。
+工单与宿主的对应关系本身已经记在 `.team/tickets.json` 的 `assignment.host` 与 `hostHistory` 里，不依赖值守条。
+
+## 已知行为（避免踩坑）
+
+- 任何位置带 `-h` / `--help` 只打印用法，**不会**执行 `confirm` / `intake` / `dispatch` 等写操作。
+- `--dry-run` 真正不落盘：跑完把 `.team` 恢复原状，不建工单、不写工作包、不写 `~/.handoff`，只返回派工凭证。
+- 无界面派工（`--launch`）默认给每个 Worker 建 git 工作树；**项目根不是 git 仓库时自动降级**为在项目根目录执行（凭证里 `worktreeFallback: no-git-repo`）。
+- `team modules dispatch` 默认只派依赖已全部 `done` / `canceled` 的模块，被拦下的列在返回的 `blocked` 里；`--ids a,b` 限定范围，`--force` 解除依赖门。
+- 同一工单换宿主重派用 `team ticket reroute --id T-001`；原地重启用 `team ticket relaunch --id T-001`。
+- `team intake` 的 `--accept` 上限 200 字，长说明写进 `.team` 文档。
 
 ## 最小命令表
 

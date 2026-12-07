@@ -327,12 +327,33 @@ export function dispatchModules(repo, td, opts = {}) {
   const data = loadModules(td);
   const live = data.modules.filter((m) => !m.canceled);
   if (!live.length) bad('没有可派的模块');
-  const ordered = topo(data.modules).filter((m) => !m.canceled);
+  const wantIds = (opts.ids || []).filter(Boolean);
+  if (wantIds.length) {
+    const known = new Set(live.map((m) => m.id));
+    const missing = wantIds.filter((id) => !known.has(id));
+    if (missing.length) bad(`--ids 里的模块不存在或已取消：${missing.join(', ')}`);
+  }
+  // 依赖门：默认只派依赖已全部 done/canceled 的模块；--force 解除。
+  const statusById = new Map(deriveModules(td).map((m) => [m.id, m.status]));
+  const byId = new Map(data.modules.map((m) => [m.id, m]));
+  const blocked = [];
+  const ordered = topo(data.modules).filter((m) => !m.canceled).filter((m) => {
+    if (wantIds.length && !wantIds.includes(m.id)) return false;
+    if (opts.force) return true;
+    const unmet = (m.deps || []).filter((depId) => {
+      const dep = byId.get(depId);
+      if (!dep || dep.canceled) return false;
+      const st = statusById.get(depId);
+      return st !== 'done' && st !== 'canceled';
+    });
+    if (unmet.length) { blocked.push({ moduleId: m.id, unmetDeps: unmet }); return false; }
+    return true;
+  });
   const dispatched = [];
   const managerTarget = opts.dryRun ? null : codexManagerTarget(opts.managerSessionId);
   const load = {};                       // --host auto：本批各宿主已分配数，并行打散
   for (const mod of ordered) {
-    const bound = bindModuleBranch(repo, mod);
+    const bound = opts.dryRun ? { branch: mod.branch || '' } : bindModuleBranch(repo, mod);
     if (mod.ticketId) {
       dispatched.push({
         moduleId: mod.id,
@@ -378,10 +399,12 @@ export function dispatchModules(repo, td, opts = {}) {
       routing: proof.routing ? proof.routing.reason : undefined,
     });
   }
-  saveModules(td, data);
+  if (!opts.dryRun) saveModules(td, data);
   return routerEnvelope({
     action: 'modules.dispatch',
     dispatched,
+    ...(blocked.length ? { blocked } : {}),
+    ...(wantIds.length ? { ids: wantIds } : {}),
   });
 }
 
@@ -536,8 +559,23 @@ function criterionMet(repo, criterion, metFlags) {
   if (looksPath) {
     const rel = criterion.replace(/^\.\//, '');
     if (fs.existsSync(path.join(repo, rel))) return true;
+    // 交付物常写成「路径 + 路径」或「路径（说明）」：逐个拆开，要求所有像路径的片段都存在。
+    // 只认得出一部分就放行等于没验收，所以这里是「全部存在」而不是「任一存在」。
+    const parts = splitDeliverable(criterion);
+    if (parts.length > 1) {
+      const pathLike = parts.filter((p) => /[\\/]|\.\w+$/.test(p));
+      if (pathLike.length && pathLike.every((p) => fs.existsSync(path.join(repo, p.replace(/^\.\//, ''))))) return true;
+    }
   }
   return false;
+}
+
+/** 把「a.md + b/」「a.md、b.md」这类复合交付物拆成候选路径；纯说明文字不算路径。 */
+function splitDeliverable(value) {
+  return String(value || '')
+    .split(/\s*(?:\+|、|;|；|，|,)\s*/u)
+    .map((s) => s.replace(/（[^）]*）$|\([^)]*\)$/u, '').trim())
+    .filter(Boolean);
 }
 
 /** --score 1-5 手动覆盖验收评分；未给返回 null。 */
@@ -658,7 +696,8 @@ export function decideAccept(repo, td, opts = {}) {
     // 工单级验收：以管理员给出的 --met 为准（工单目标本身就是验收条件）
     unmet = met.length ? [] : ['未给出验收依据（--met）'];
   } else if (threshold === 'deliverable-only') {
-    const label = mod.deliverable || '';
+    // --deliverable 是管理员当场指认的交付路径，优先于建模块时写的标签（标签可能是复合串或说明文字）
+    const label = opts.deliverable || mod.deliverable || '';
     const ok = (label && criterionMet(repo, label, met.length ? met : [label])) || met.includes(label);
     if (!ok) unmet = [label || '无交付物'];
   } else if (threshold === 'any-criterion') {

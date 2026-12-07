@@ -121,12 +121,14 @@ function usage() {
                            # 物化工作包 + 拉宿主窗口（非「已建 DSH 子会话」）
   add --id <id> --title <t> --role L2_workstream|L3_executor --parent <id> [--write a,b]
   engage new|out|deliver|in|list|start|returned
-  ticket create|list|assign|report|ask-sponsor|dispatch [--tier light|standard|deep]
+  ticket create|list|assign|report|ask-sponsor|dispatch [--tier light|standard|deep] [--dry-run]
+  ticket relaunch --id T-001 [--dry-run]      # 同一宿主、同一工作树原地重启（保留已有改动）
   parallel plan|arrange [--base dir] [--no-worktree] [--nodes a,b]
   intake --goal "..." [--accept "..."] [--non-goal "..."] [--verdict do|narrow|dont]
   scan
   modules plan --title "..." --deliverable "..." [--deps a,b]
-  modules list|dispatch [--tier light|standard|deep]|cancel
+  modules list|dispatch [--tier light|standard|deep] [--ids a,b] [--force]|cancel
+                           # 默认只派依赖已 done/canceled 的模块；--ids 限定范围；--force 解除依赖门
   decide feasibility|request|accept|manager|show|set
   decide manager --ticket T-001 [--session <Codex UUID>]
   deliver pack
@@ -810,6 +812,8 @@ function cmdModules(repo, args) {
       spawn: !args.includes('--no-spawn'),
       launch: args.includes('--launch'),
       codeRepo: argVal(args, '--code-repo') || undefined,
+      ids: (argVal(args, '--ids') || '').split(',').map((s) => s.trim()).filter(Boolean),
+      force: args.includes('--force'),
       managerSessionId: process.env.CODEX_THREAD_ID,
     }), null, 2));
     return;
@@ -941,6 +945,8 @@ function main() {
   const cmd = args[0];
   try {
     if (!cmd || cmd === '-h' || cmd === '--help') return usage();
+    // 任何位置带 -h/--help 都只打印用法：绝不因为误带 --help 而执行 confirm / intake / dispatch 等写操作。
+    if (args.includes('-h') || args.includes('--help')) return usage();
     if (cmd === 'rules') {
       const rules = JSON.parse(fs.readFileSync(new URL('../pm-rules.json', import.meta.url), 'utf8'));
       console.log(JSON.stringify(rules));
