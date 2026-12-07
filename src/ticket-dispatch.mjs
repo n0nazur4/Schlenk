@@ -92,6 +92,26 @@ function workerPromptHint({ ticketId, title, goal, sessionLabel, briefFile }) {
     .join('\n');
 }
 
+/**
+ * 预演时也物化 Markdown 工作包，便于 Router 在派工前核对提交口径。
+ * 版式与 spawn-hosts.mjs 的 materializeSessionPacks 保持一致（后者还会写 sessions 槽位）。
+ */
+function writeWorkPack(file, { title, id, role = 'L3_executor', promptHint, promptExtra }) {
+  const prompt = [
+    `# ${title}`,
+    '',
+    `> project-team 工作包 · id=${id} · role=${role}`,
+    '',
+    promptHint || '',
+    promptExtra ? `\n${promptExtra}\n` : '',
+    '',
+    '读 `.team/SESSIONS.md` 与 `team status`；勿让用户粘贴清单。',
+    '',
+  ].join('\n');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, prompt, 'utf8');
+}
+
 function writeTicketHandoff({ repo, host, ticket, workerId, sessionLabel, promptFile }) {
   const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
   const latest = path.join(home, '.handoff', 'latest.txt');
@@ -496,6 +516,15 @@ function dispatchTicketInner(repo, td, opts = {}) {
     );
     pack = registry.sessions[0];
   }
+  // --dry-run 的包此前只有路径；预演时也写出来，供 Router 核对提交与回写口径。
+  if (preview) {
+    writeWorkPack(promptFile, {
+      title: sessionLabel,
+      id: workerId,
+      promptHint,
+      promptExtra: routerExtra({ ticket, workerId, host, mode, reason: modeReason, routing, model: finalModel }),
+    });
+  }
 
   let briefFile = headless?.briefFile || subagent?.briefFile;
   if (!briefFile) {
@@ -576,6 +605,8 @@ function dispatchTicketInner(repo, td, opts = {}) {
       dshSlot: pack?.dshSlot || null,
       cursorWorkspace: pack?.cursorWorkspace || null,
     },
+    /** 人类可读的 Markdown 工作包（预演也物化）；结构化工单 JSON 见 worker.briefFile */
+    briefFile: promptFile,
     host,
     mode,
     modeReason,
@@ -686,7 +717,12 @@ export function dispatchTicket(repo, td, opts = {}) {
   const snap = snapshotTeam(td);
   try {
     const proof = dispatchTicketInner(repo, td, opts);
-    return { ...proof, dryRun: true, dryRunNote: '预演：.team 状态已回滚，未创建工单、工作树或交接文件' };
+    // 预演物化的 Markdown 工作包与结构化工单不是 .team 状态：回滚时保留，供 Router 核对提交与回写口径。
+    for (const file of [proof.worker?.promptFile, proof.worker?.briefFile]) {
+      const rel = file ? path.relative(td, file) : '';
+      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) snap.set(rel, null);
+    }
+    return { ...proof, dryRun: true, dryRunNote: '预演：.team 状态已回滚，未创建工单、工作树或交接文件（工作包与结构化工单保留供核对）' };
   } finally {
     restoreTeam(td, snap);
   }

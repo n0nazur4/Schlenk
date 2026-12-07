@@ -227,11 +227,14 @@ export function writeWorkerBrief({ td, ticket, host, writeSet, cwd, branch, prom
   const currentBranch = git(cwd, ['branch', '--show-current']).out || null;
   const codeContext = (writeSet?.length || ticket.readPath) && (!branch || branch === currentBranch)
     ? checkoutCodeContext(cwd, writeSet, ticket.readPath) : null;
+  const workBranch = branch ?? currentBranch;
+  const commitInstruction = `在本工作树分支提交，提交信息以 "${id}:" 开头。不要 push，不要合并到 main。`;
   const brief = {
     schemaVersion: 1,
     ticket: { id, title, goal: goalSummary, goalHasDetails: Boolean(goal && goal.trim() !== goalSummary) },
     assignment: { workerId: assignment.workerId, sessionLabel: assignment.sessionLabel, host },
-    workspace: { cwd, branch: branch ?? currentBranch, writeSet },
+    workspace: { cwd, branch: workBranch, writeSet },
+    commit: { branch: workBranch, messagePrefix: `${id}:`, instruction: commitInstruction },
     ...(codeContext ? { codeContext } : {}),
     report: {
       cwd: path.dirname(td),
@@ -344,10 +347,9 @@ export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLa
   if (!wt.ok) return { ok: false, reason: `工作树创建失败：${wt.reason}`, sessionTitle: notLaunched };
   const runs = path.join(td, 'runs');
   if (!preview) fs.mkdirSync(runs, { recursive: true });
+  // 预演也物化结构化工单：派工凭证要返回可核对的 brief，且它不属于 .team 状态。
   const briefFile = brief
-    ? (preview
-      ? workerBriefPath(td, brief.ticket)
-      : writeWorkerBrief({ ...brief, td, host, cwd: wt.cwd, branch: wt.branch, promptFile, teamCli }))
+    ? writeWorkerBrief({ ...brief, td, host, cwd: wt.cwd, branch: wt.branch, promptFile, teamCli })
     : null;
   const prompt = briefFile
     ? briefPrompt({ ticketId, title, briefFile, promptFile })
@@ -375,10 +377,10 @@ export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLa
     ? modelNotPassedNote({ model: modelId, host, templateVia })
     : null;
   const { template, via } = sessionTitleTemplate(host, insertModelArgs(command, model?.args || []));
-  // Older Claude templates express file input with a shell redirect. The
-  // launcher already owns stdin, so remove the literal redirect arguments.
-  const legacyStdin = isDirectClaude(host, template)
-    && template.at(-2) === '<' && template.at(-1) === '{promptFile}';
+  // Older templates (often Claude wrappers) express file input with a shell
+  // redirect. The launcher already owns stdin, so remove the literal redirect
+  // arguments regardless of which host id owns the template.
+  const legacyStdin = template.at(-2) === '<' && template.at(-1) === '{promptFile}';
   const argv = cleanArgv(fill(legacyStdin ? template.slice(0, -2) : template, vars));
   const log = path.join(runs, `${workerId}.${host}.log`);
   const viaStdin = legacyStdin || argv.at(-1) === '-';

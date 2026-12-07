@@ -172,7 +172,7 @@ function cmdHosts(repo, args) {
       ? `  可撑${x.burn.runwayHours === Infinity ? '∞' : x.burn.runwayHours + 'h'}`
       : '';
     const reset = x.reset?.resetInMin != null ? `  ${x.reset.resetInMin}分后重置` : '';
-    console.log(`${flag} ${x.host.padEnd(7)} 分${String(x.score).padStart(6)}  模型 ${x.model}（${x.modelTier}）  ${x.quota.note}${reset}${burn}  预估¥${x.costCny}`
+    console.log(`${flag} ${x.host.padEnd(7)} 分${String(x.score).padStart(6)}  模型 ${x.modelLabel || x.model}（${x.modelTier}）  ${x.quota.note}${reset}${burn}  预估¥${x.costCny}`
       + (x.matched.length ? `  擅长[${x.matched.join('、')}]` : ''));
     for (const m of x.models || []) {
       const mark = m.id === x.model ? '◆' : ' ';
