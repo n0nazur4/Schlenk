@@ -9,8 +9,12 @@
  *   auto      subagent → headless → manual
  *
  * 默认不打开任何可见窗口或终端；旧开窗行为只在显式 --spawn 时保留。
+ *
+ * 模型维度（--model <id>，不改变上面的模式顺序）：显式指定时只在提供该模型的宿主里选，
+ * 优先于 --tier；选中模型记进派工凭证（proof.model）与工单（assignment.model / execution.model），
+ * 后台启动时按 hosts.<id>.models[].headless > models[].args > 模板 {model} 传给宿主 CLI。
  */
-import { loadHosts, inferTier, selectModel, selectDispatchMode } from './host-router.mjs';
+import { loadHosts, inferTier, selectModel, selectDispatchMode, findHostModel } from './host-router.mjs';
 import {
   launchWorker,
   launchSubagent,
@@ -58,6 +62,7 @@ function saveTicketExecution(td, ticketId, execution) {
   if (ticket.assignment) {
     ticket.assignment.host = execution.host;
     ticket.assignment.mode = execution.mode;
+    if (execution.model) ticket.assignment.model = execution.model;
   }
   ticket.updatedAt = nowIso();
   saveTickets(td, store);
@@ -78,7 +83,7 @@ function workerPromptHint({ ticketId, title, goal, sessionLabel, briefFile }) {
     `先读取结构化工单 JSON：${briefFile}`,
     goal ? `目标/验收：${goal}` : '',
     '第一步：team status --json；只在租约路径内改文件并 report。',
-    '不要 push，不要合 main。提交信息由管理员收口。',
+    `在本工作树分支提交，提交信息以 "${ticketId}:" 开头。不要 push，不要合并到 main。`,
     `回写只许一行：team ticket report --id ${ticketId} --kind progress|ready --conclusion "结论" --gap "缺口" --deliverable 路径`,
     '禁止把实现过程、长日志、代码 diff 回写给 Router。禁止直聊赞助人。',
     '做完 report --kind ready。越界或加需求用 team decide request，不要 --attention 问赞助人。',
@@ -146,7 +151,7 @@ function canOpenWindow(host) {
   return host === 'cursor' || host === 'dsh' || host === 'both';
 }
 
-function routerExtra({ ticket, workerId, host, mode, reason, routing }) {
+function routerExtra({ ticket, workerId, host, mode, reason, routing, model }) {
   return [
     '## Router 派工（只读）',
     '',
@@ -154,6 +159,7 @@ function routerExtra({ ticket, workerId, host, mode, reason, routing }) {
     `- Worker: ${workerId}`,
     `- Host: ${host}`,
     `- 执行模式: ${mode}`,
+    ...(model?.id ? [`- 模型: ${model.id}${model.label && model.label !== model.id ? `（${model.label}）` : ''}`] : []),
     `- 模式理由: ${reason}`,
     ...(routing ? [`- 派工理由: ${routing.reason}`] : []),
     `- 派工时间: ${nowIso()}`,
@@ -173,6 +179,7 @@ function routerExtra({ ticket, workerId, host, mode, reason, routing }) {
  *   host?: string,
  *   routerHost?: string,
  *   mode?: 'auto'|'subagent'|'headless'|'manual',
+ *   model?: string,
  *   parent?: string,
  *   paths?: string[],
  *   readPath?: string,
@@ -199,6 +206,9 @@ function dispatchTicketInner(repo, td, opts = {}) {
   const windowRequested = Boolean(opts.spawn);
   const text = `${title} ${opts.goal || ''}`;
   const requested = String(opts.host || 'generic').trim().toLowerCase();
+  const modelId = String(opts.model || '').trim();
+  // 宿主能否后台：--model 时看该模型自己的 headless 覆盖 / 模板
+  const canBackground = (id, hostCfg) => hasHeadlessCommand(id, hostCfg, modelId ? findHostModel(hostCfg, modelId) : null);
 
   let selection;
   if (windowRequested) {
@@ -207,6 +217,7 @@ function dispatchTicketInner(repo, td, opts = {}) {
       mode: 'manual',
       host: spawnHost,
       routerHost: '',
+      model: modelId ? findHostModel(cfg.hosts[spawnHost] || {}, modelId) : null,
       reason: '显式 --spawn：保留旧开窗行为',
       skipped: [],
       window: true,
@@ -223,7 +234,8 @@ function dispatchTicketInner(repo, td, opts = {}) {
       load: opts.load || {},
       quota: opts.quota,
       tier: opts.tier,
-      background: (id, hostCfg) => hasHeadlessCommand(id, hostCfg),
+      model: modelId,
+      background: canBackground,
     });
   }
 
@@ -233,9 +245,15 @@ function dispatchTicketInner(repo, td, opts = {}) {
   const initialMode = selection.mode;
   const tierInfo = routing?.tierInfo
     || (opts.tier ? { tier: opts.tier, reason: '显式指定', signals: [] } : inferTier({ text, paths }));
-  const modelSpec = routing
-    ? { id: routing.model, tier: routing.tier, effort: routing.ranking.find((r) => r.host === host)?.effort || '' }
-    : selectModel(cfg.hosts[host] || {}, tierInfo.tier);
+  const ranked = routing?.ranking.find((r) => r.host === host);
+  // 路由结果带完整模型规格（models[].args / headless 也要传到启动命令）；非路由路径按宿主分档选
+  const modelSpec = routing?.modelSpec
+    ? { ...routing.modelSpec, effort: ranked?.effort || routing.modelSpec.effort || '' }
+    : routing
+      ? { id: routing.model, label: routing.modelLabel || '', tier: routing.tier, effort: ranked?.effort || '', provider: ranked?.modelProvider || '' }
+      : selection.model
+        ? { ...selection.model }
+        : selectModel(cfg.hosts[host] || {}, tierInfo.tier, { modelId });
   const parentId = opts.parent || 'pm';
 
   // 改派（reroute）复用原工单，其余情况新建
@@ -317,7 +335,7 @@ function dispatchTicketInner(repo, td, opts = {}) {
     registry = materializeSessionPacks(
       repo,
       [{ id: workerId, label: sessionLabel, role: 'L3_executor', promptHint }],
-      { promptExtra: routerExtra({ ticket, workerId, host, mode: selection.mode, reason: selection.reason, routing }) },
+      { promptExtra: routerExtra({ ticket, workerId, host, mode: selection.mode, reason: selection.reason, routing, model: modelSpec }) },
     );
     pack = registry.sessions[0];
   }
@@ -352,7 +370,7 @@ function dispatchTicketInner(repo, td, opts = {}) {
         teamCli,
         dryRun: noProcess,
         preview,
-        model: { id: entry.model, tier: entry.modelTier, effort: entry.effort },
+        model: entry.modelSpec || { id: entry.model, tier: entry.modelTier, effort: entry.effort },
       });
       if (res.ok) return { ok: true, host: entry.host, res, failures };
       failures.push({ host: entry.host, reason: res.reason || '启动失败' });
@@ -375,6 +393,7 @@ function dispatchTicketInner(repo, td, opts = {}) {
       teamCli,
       dryRun: noProcess,
       preview,
+      model: modelSpec,
     });
     if (res.ok) {
       subagent = res;
@@ -388,7 +407,7 @@ function dispatchTicketInner(repo, td, opts = {}) {
       }
       // 顺延：同宿主 headless（如果配置了），否则人工兜底。
       let fallback = null;
-      if (hasHeadlessCommand(host, cfg.hosts[host])) {
+      if (hasHeadlessCommand(host, cfg.hosts[host], modelId ? findHostModel(cfg.hosts[host] || {}, modelId) : null)) {
         try {
           fallback = selectDispatchMode({
             td,
@@ -401,7 +420,8 @@ function dispatchTicketInner(repo, td, opts = {}) {
             load: opts.load || {},
             quota: opts.quota,
             tier: opts.tier,
-            background: (id, hostCfg) => hasHeadlessCommand(id, hostCfg),
+            model: modelId,
+            background: canBackground,
           });
         } catch {
           fallback = null;
@@ -410,6 +430,7 @@ function dispatchTicketInner(repo, td, opts = {}) {
       if (fallback) {
         mode = 'headless';
         routing = fallback.routing;
+        Object.assign(modelSpec, fallback.routing.modelSpec || {});
         modeReason = `subagent 不可用（${res.reason}），改用 headless`;
       } else {
         mode = 'manual';
@@ -450,7 +471,7 @@ function dispatchTicketInner(repo, td, opts = {}) {
       const reg = registry || materializeSessionPacks(
         repo,
         [{ id: workerId, label: sessionLabel, role: 'L3_executor', promptHint }],
-        { promptExtra: routerExtra({ ticket, workerId, host, mode, reason: modeReason, routing }) },
+        { promptExtra: routerExtra({ ticket, workerId, host, mode, reason: modeReason, routing, model: finalModel }) },
       );
       const opened = openHosts(repo, reg, { host: host === 'both' ? 'both' : host, spawn: true });
       windowSpawn = { requested: true, opened: true, host, launches: opened.launches };
@@ -459,12 +480,19 @@ function dispatchTicketInner(repo, td, opts = {}) {
     }
   }
 
+  // 最终宿主/模式/模型可能与初选不同（顺延或降级）：以后台/子智能体实际拿到的为准。
+  const finalModel = headless?.model
+    ? { ...modelSpec, id: headless.model, label: headless.modelLabel || modelSpec.label, tier: headless.tier || modelSpec.tier, effort: headless.effort || '', provider: headless.modelProvider || modelSpec.provider }
+    : subagent?.model
+      ? { ...modelSpec, id: subagent.model, label: subagent.modelLabel || modelSpec.label, provider: subagent.modelProvider || modelSpec.provider }
+      : modelSpec;
+
   // 最终宿主/模式可能与初选不同（顺延或降级）：刷新工作包里的派工说明。
   if (!preview && (host !== initialHost || mode !== initialMode)) {
     registry = materializeSessionPacks(
       repo,
       [{ id: workerId, label: sessionLabel, role: 'L3_executor', promptHint }],
-      { promptExtra: routerExtra({ ticket, workerId, host, mode, reason: modeReason, routing }) },
+      { promptExtra: routerExtra({ ticket, workerId, host, mode, reason: modeReason, routing, model: finalModel }) },
     );
     pack = registry.sessions[0];
   }
@@ -490,6 +518,8 @@ function dispatchTicketInner(repo, td, opts = {}) {
     briefFile,
     cwd: subagent?.cwd || headless?.cwd || repo,
     codeRepo: opts.codeRepo || repo,
+    model: finalModel.id || '',
+    ...(finalModel.id ? { modelLabel: finalModel.label || '', modelTier: finalModel.tier || '', modelProvider: finalModel.provider || '' } : {}),
     at: nowIso(),
     ...(subagent ? { subagent: { promptFile: subagent.promptFile, cwd: subagent.cwd, branch: subagent.branch } } : {}),
     ...(headless ? { headless: { cwd: headless.cwd, branch: headless.branch, log: headless.log || '' } } : {}),
@@ -507,13 +537,18 @@ function dispatchTicketInner(repo, td, opts = {}) {
   });
 
   const ticketLabel = `「${sessionLabel}」（${ticket.id}）`;
+  // 模板没有 {model} 时选中的模型不会到达 CLI：管理员必须知道，否则会以为模型已生效
+  const modelNotPassed = headless?.ok ? headless.modelNotPassed || null : null;
+  const modelWarning = modelNotPassed
+    ? `注意：${modelNotPassed.note}`
+    : '';
   let humanNext;
   if (subagent?.ok) {
     humanNext = `${ticketLabel}已备好 ${host} 原生子智能体工作包，Router 用 subagent 按 ${subagent.promptFile} 启动，无需开窗或人工粘贴。`;
   } else if (headless?.ok) {
     const start = preview ? '已预演后台派工' : '已提交后台启动';
     const naming = headless.sessionTitle?.status === 'pm-only' ? '。标题已记录在 PM' : '';
-    humanNext = `${ticketLabel}${start}到 ${host}${naming}。`;
+    humanNext = `${ticketLabel}${start}到 ${host}${naming}。${modelWarning}`;
   } else if (windowSpawn?.opened) {
     humanNext = `${ticketLabel}已请求 ${host} 打开 Worker 窗口。`;
   } else if (windowSpawn?.requested) {
@@ -548,7 +583,11 @@ function dispatchTicketInner(repo, td, opts = {}) {
     routerHost: selection.routerHost || '',
     routing,
     tier: tierInfo,
-    model: modelSpec,
+    model: finalModel,
+    /** 模型到达 CLI 的方式：model-placeholder / args / headless / none（仅 headless 模式有值） */
+    modelVia: headless?.modelVia || '',
+    /** 选中模型未传给命令行（模板没有 {model}）时的说明；null 表示模型已传、非 headless 模式或未选模型 */
+    modelNotPassed,
     subagent: subagent
       ? {
         promptFile: subagent.promptFile,
@@ -559,6 +598,8 @@ function dispatchTicketInner(repo, td, opts = {}) {
         ticketId: ticket.id,
         host: subagent.host,
         branch: subagent.branch,
+        model: subagent.model || '',
+        modelLabel: subagent.modelLabel || '',
         next: subagent.next,
       }
       : null,
@@ -659,7 +700,7 @@ function workerWriteSet(td, ticket) {
  * 改派：把工单交给下一个可用宿主（排除历史上用过的宿主），复用原 Ticket。
  * Worker 回写额度失败（403 / 额度不足）时由 ticket report 自动调用；沿用同一模式选择顺序。
  */
-export function rerouteTicket(repo, td, { ticketId, exclude = [], dryRun = false, spawn = false, quota, mode = '', routerHost = '', launch } = {}) {
+export function rerouteTicket(repo, td, { ticketId, exclude = [], dryRun = false, spawn = false, quota, mode = '', routerHost = '', launch, model = '' } = {}) {
   const store = loadTickets(td);
   const t = store.tickets.find((x) => x.id === ticketId);
   if (!t) {
@@ -668,6 +709,10 @@ export function rerouteTicket(repo, td, { ticketId, exclude = [], dryRun = false
     throw err;
   }
   const tried = [...new Set([...(t.hostHistory || []), ...exclude])];
+  // 沿用工单记录的模型；它只存在于已用过的宿主时不强求（额度失败改派优先换宿主），显式 --model 仍然严格。
+  const recorded = String(model || t.execution?.model || t.assignment?.model || '').trim();
+  const cfg = loadHosts(td);
+  const keptModel = model || (recorded && Object.entries(cfg.hosts).some(([id, h]) => !tried.includes(id) && findHostModel(h, recorded)) ? recorded : '');
   return dispatchTicket(repo, td, {
     title: t.title,
     goal: t.goal,
@@ -682,6 +727,7 @@ export function rerouteTicket(repo, td, { ticketId, exclude = [], dryRun = false
     quota,
     mode: mode || (launch ? 'headless' : 'auto'),
     routerHost,
+    model: keptModel,
     codeRepo: t.execution?.codeRepo || t.launch?.codeRepo,
   });
 }
@@ -689,8 +735,9 @@ export function rerouteTicket(repo, td, { ticketId, exclude = [], dryRun = false
 /**
  * 原地重启：同一宿主、同一工作树（保留已有改动）重新拉起 Worker，提示其接着做。
  * subagent 模式不启动进程，只重新返回子智能体启动参数。
+ * 模型默认沿用工单记录的模型（execution.model / assignment.model），--model <id> 可显式换。
  */
-export function relaunchTicket(repo, td, { ticketId, dryRun = false, mode = '', routerHost = '' } = {}) {
+export function relaunchTicket(repo, td, { ticketId, dryRun = false, mode = '', routerHost = '', model = '' } = {}) {
   const store = loadTickets(td);
   const t = store.tickets.find((x) => x.id === ticketId);
   if (!t || !t.assignment) {
@@ -701,12 +748,19 @@ export function relaunchTicket(repo, td, { ticketId, dryRun = false, mode = '', 
   const recordedMode = t.execution?.mode || 'headless';
   const want = String(mode || recordedMode).trim().toLowerCase();
   const host = t.execution?.host || t.assignment.host || (t.hostHistory || []).at(-1);
-  const hostCfg = loadHosts(td).hosts[host] || {};
+  const cfg = loadHosts(td);
+  const hostCfg = cfg.hosts[host] || {};
   const workerId = t.assignment.workerId;
   const promptFile = path.join(td, 'dsh-open', `${workerId}.md`);
   const writeSet = workerWriteSet(td, t);
   const tierInfo = inferTier({ text: `${t.title} ${t.goal || ''}`, paths: [] });
-  const model = selectModel(hostCfg, t.assignment.tier || tierInfo.tier);
+  // TEAM_OPEN_DRY 只抑制进程/工作树（与 dispatch 一致），状态照常落盘
+  const noProcess = process.env.TEAM_OPEN_DRY === '1';
+  const modelId = String(model || '').trim();
+  // 记录的模型在当前宿主上不存在（如 hosts.json 改过）时回到按难度分档，不让重启卡死。
+  const recorded = String(t.execution?.model || t.assignment?.model || '').trim();
+  const keepRecorded = !modelId && recorded && findHostModel(hostCfg, recorded);
+  const selected = selectModel(hostCfg, t.assignment.tier || tierInfo.tier, { modelId: modelId || (keepRecorded ? recorded : '') });
   const codeRepo = t.execution?.codeRepo || t.launch?.codeRepo || repo;
   const brief = { ticket: t, writeSet };
 
@@ -714,7 +768,7 @@ export function relaunchTicket(repo, td, { ticketId, dryRun = false, mode = '', 
     const res = launchSubagent({
       host,
       hostCfg,
-      links: loadHosts(td).worktreeLinks || [],
+      links: cfg.worktreeLinks || [],
       ticketId,
       workerId,
       sessionLabel: t.assignment.sessionLabel || t.title,
@@ -723,12 +777,16 @@ export function relaunchTicket(repo, td, { ticketId, dryRun = false, mode = '', 
       td,
       codeRepo,
       teamCli,
+      model: selected,
+      dryRun: noProcess,
       preview: Boolean(dryRun),
     });
     if (!dryRun && res.ok) {
       saveTicketExecution(td, ticketId, {
         mode: 'subagent',
         host,
+        model: res.model || selected.id || '',
+        ...(res.model ? { modelLabel: res.modelLabel || '', modelProvider: res.modelProvider || '' } : {}),
         reason: `relaunch（${routerHost || 'hosts.json'}）`,
         promptFile,
         briefFile: res.briefFile,
@@ -743,6 +801,7 @@ export function relaunchTicket(repo, td, { ticketId, dryRun = false, mode = '', 
       action: 'ticket.relaunch',
       mode: 'subagent',
       host,
+      model: res.model || selected.id || '',
       promptFile: res.promptFile,
       briefFile: res.briefFile,
       subagent: {
@@ -761,7 +820,7 @@ export function relaunchTicket(repo, td, { ticketId, dryRun = false, mode = '', 
   const res = launchWorker({
     host,
     hostCfg,
-    model,
+    model: selected,
     ticketId,
     workerId,
     sessionLabel: t.assignment.sessionLabel || t.title,
@@ -770,14 +829,17 @@ export function relaunchTicket(repo, td, { ticketId, dryRun = false, mode = '', 
     brief,
     codeRepo,
     teamCli,
+    dryRun: noProcess,
     preview: Boolean(dryRun),
-    links: loadHosts(td).worktreeLinks || [],
+    links: cfg.worktreeLinks || [],
   });
   if (!dryRun && res.ok) {
     saveHeadlessLaunch(td, ticketId, codeRepo, res);
     saveTicketExecution(td, ticketId, {
       mode: 'headless',
       host,
+      model: res.model || selected.id || '',
+      ...(res.model ? { modelLabel: res.modelLabel || '', modelTier: res.tier || '', modelProvider: res.modelProvider || '' } : {}),
       reason: 'relaunch',
       promptFile,
       briefFile: res.briefFile,

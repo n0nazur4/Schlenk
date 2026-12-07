@@ -105,7 +105,9 @@ test('dispatch records a branch; status git is one line and not a diff', () => {
   assert.equal(snap.modules[0].branch, 'team/m-slice');
   const prompt = fs.readFileSync(dispatched.dispatched[0].promptFile, 'utf8');
   assert.match(prompt, /租约路径内改文件/);
-  assert.match(prompt, /提交信息由管理员收口/);
+  // 工作包与结构化工单一致：Worker 在工作树分支提交，提交信息以工单号开头（不再写「提交信息由管理员收口」）
+  assert.match(prompt, new RegExp(`在本工作树分支提交，提交信息以 "${dispatched.dispatched[0].ticketId}:" 开头。不要 push，不要合并到 main。`));
+  assert.doesNotMatch(prompt, /提交信息由管理员收口/);
 });
 
 test('git land rejects a module that is not decide-accept reached', () => {

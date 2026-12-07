@@ -23,6 +23,20 @@
 
 `--dry-run` 在所有模式下都不落盘、不建工作树、不启动进程。旧开窗行为只在显式 `--spawn` 时保留；`team sessions open` 不变。配置字段 `routerHost`（默认空）与宿主 `nativeSubagent`（默认 `false`）写在 `.team/hosts.json`，旧文件自动兼容。
 
+### 指定模型（`--model`）
+
+`.team/hosts.json` 的 `hosts.<id>.models[]` 为每个宿主列出可选模型：`id`、`label`，可选 `provider`（额度渠道，如 `minimax-plan`、`zhipu`）、`tier`、`tags`、`context`、`inPrice`、`outPrice`；没写的字段沿用宿主默认值。
+
+```bash
+team hosts --task "修复配置脚本"          # 每个宿主的可选模型及各自额度
+team ticket dispatch --title "..." --host auto --model glm-5 --dry-run
+```
+
+- 四个派工命令都接受 `--model <id>`，优先于 `--tier`，只在提供该模型的宿主里选；不指定时按难度分档在各宿主的 `models` 里挑。
+- 额度按模型判断：模型带 `provider` 时用该渠道快照，耗尽的模型不会被 `--host auto` 选中。
+- 后台启动把模型传给宿主 CLI：headless 模板 `{model}` 占位，或 `models[].args` 追加参数，或 `models[].headless` 覆盖整条命令。模型参数以各宿主本机 `--help` 为准：Codex、Cursor、Claude、Gemini 支持；Zcode、DSH 没有命令行模型参数；详见 [派工选择](skill/references/routing.md)。
+- 派工凭证与工单记录实际模型；subagent 返回值带选中的模型，但 Router 所在宿主能否给子智能体单独绑定模型取决于该宿主（已知缺口）。
+
 ## 自动化与维护
 
 - `team rules --json` 从 [PM 规则](skill/pm-rules.json) 读取工作流、汇报格式和聊天命名。命令无需初始化项目。

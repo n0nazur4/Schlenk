@@ -131,7 +131,7 @@ node adapters/_install.mjs --skill pm
 - 批量派单时宿主并发打满即顺延给下一个合适宿主，实现多体并行。
 - Worker 回写含 403 / 额度不足 / rate limit 时，`ticket report` 自动改派到未用过的宿主（复用原 Ticket，`--no-reroute` 可关）；手动用 `team ticket reroute --id T-001`。
 - 每次 `team decide accept`（工单有具体宿主时）自动给干活的宿主记一次分：`reached` 记好、`gap` 记差，按工单标题/目标关键词归类（ui / 后端 / 渲染 / 导入 / 打包 / 文档 / 测试），同时记录是否改派、管理员补修 `--fixups N`、派工到回写耗时与日志 token 用量；`--score 1-5` 可手动覆盖。成绩存 `.team/host-scores.json`，`--host auto` 用贝叶斯平滑（样本少时权重低）后的历史分加权，理由里带「历史 ui 类 4/5 次达标」。
-- `team hosts [--task "任务描述"] [--scores]` 查看各宿主当前额度、预估成本与排名；`--scores` 显示宿主×类别成绩表。
+- `team hosts [--task "任务描述"] [--model <id>] [--scores]` 查看各宿主当前额度、可选模型及每个模型的额度、预估成本与排名；`--scores` 显示宿主×类别成绩表。
 
 ### 派工执行模式（--mode）
 
@@ -155,3 +155,27 @@ node adapters/_install.mjs --skill pm
 - Codex 直接经 `codex exec` 后台执行，不需要专用窗口：默认模板带 `--ignore-user-config --ephemeral`，提示词走 stdin。
 - 工单把宿主与执行模式记在 `assignment.host` / `assignment.mode` 和 `execution: { mode, host, promptFile, briefFile, cwd }`；`team status --json` 的 `dispatch` 显示 `routerHost` 与可用 subagent 宿主。
 - 额度失败自动改派时沿用同一顺序：`ticket report` 的 403 / 额度不足会自动 `reroute`。验收复跑、补测试和提交由 Worker 执行，管理员用 `team git land` 协调合入。
+
+### 指定模型（--model）
+
+模型维度加在上面的模式顺序之上，不改变它。配置在 `.team/hosts.json` 的 `hosts.<id>.models[]`，每个宿主都可以配（详见 [routing.md](references/routing.md)）：
+
+```json
+{
+  "hosts": {
+    "qoder": {
+      "provider": "qoder",
+      "models": [
+        { "id": "minimax-m2.5", "label": "MiniMax M2.5", "provider": "minimax-plan", "tier": "standard" },
+        { "id": "glm-5", "label": "GLM 5", "provider": "zhipu", "tier": "deep", "args": ["--model", "{model}"] }
+      ]
+    }
+  }
+}
+```
+
+- `--model <id>`（`ticket dispatch` / `modules dispatch` / `ticket relaunch` / `ticket reroute`）显式指定模型，按 `id` 或 `label`，优先于 `--tier`，只在提供该模型的宿主里选；不指定时按难度分档在各宿主的 `models` 里挑。
+- 模型带 `provider` 时额度按该渠道快照判断（耗尽则 `--host auto` 不选它）；没写沿用宿主的 `provider`。没写的其它字段沿用宿主默认值。
+- 后台启动把模型传给宿主 CLI：模板 `{model}` 占位、`models[].args` 追加参数、`models[].headless` 覆盖整条命令。各宿主 CLI 是否支持模型参数以本机 `--help` 为准，见 routing.md 的对照表；Zcode、DSH 没有命令行模型参数。
+- `team hosts` 列出每个宿主的可选模型及额度；派工凭证 `model` 与工单 `assignment.model` / `execution.model` 记录实际模型；`ticket relaunch` 默认沿用记录的模型。
+- subagent 返回值带 `subagent.model`。Router 所在宿主能否给子智能体单独绑定模型取决于该宿主，按其官方方式处理；没有官方方式就沿用 Router 当前会话的模型，这是已知缺口。
