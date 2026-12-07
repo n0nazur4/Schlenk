@@ -41,28 +41,69 @@
 
 全部宿主耗尽时，错误里带最早 `resetAt` 与剩余分钟（`err.retryAt` / `err.retryInMin`），不再盲派。
 
-## 模型档
+## 模型档与按模型指定（--model）
 
-宿主可配 `models` 数组（不配则用 `model` 单档）：
+每个宿主都可以配 `models` 数组（不配则用宿主 `model` 单档；旧配置自动兼容）。每项字段：
 
 ```json
 {
-  "id": "gpt-6.1-terra", "tier": "light", "effort": "low",
-  "priceFactor": 0.5, "context": 400000, "tags": ["文案", "核对"]
+  "id": "minimax-m2.5",                      // 必填：该宿主实际接受的模型名
+  "label": "MiniMax M2.5",                   // 显示名，也可用于 --model
+  "provider": "minimax-plan",                // 额度来源：AI 桌宠快照里的渠道 id（如 minimax-plan、zhipu）
+  "tier": "standard",                        // light / standard / deep
+  "tags": ["配置"], "context": 200000, "inPrice": 0, "outPrice": 0,
+  "effort": "high", "priceFactor": 0.5,
+  "args": ["--model", "{model}"],            // 追加到宿主 headless 模板的参数
+  "headless": ["profile-host", "--profile", "kimi", "{prompt}"]   // 覆盖整条后台命令
 }
 ```
 
-- `tier`：`light` / `standard` / `deep`；按工单难度取最近档（缺档时向 `standard` 回退）。
-- `effort`：填进 headless 模板的 `{effort}`（如 Codex `model_reasoning_effort`）。
-- `priceFactor`：相对宿主 `model` 单价的系数，只用于成本比较。
-- 显式覆盖：`--tier light|standard|deep`。
+- 没写的字段沿用宿主默认值（`provider` 用宿主的 `provider`，`context` 用宿主的 `context`，单价用宿主 `model` 的单价）。
+- `tier`：按工单难度取最近档（缺档时向 `standard` 回退）；`effort` 填进 headless 模板的 `{effort}`；`priceFactor` 只用于成本比较。
+- 不指定 `--model` 时按难度分档在 `models` 里挑；`--tier light|standard|deep` 显式覆盖分档。
+- `--model <id>`：显式指定模型（按 `id` 或 `label`，大小写不敏感），**优先于 `--tier`**，并且只在提供该模型的宿主里选。`--host <id> --model <id>` 同时给出时该宿主必须有这个模型，否则报 `BAD_MODEL` 并列出可选模型；没有任何宿主提供时同样报错并列出各宿主的可选模型。
+- 宿主默认 `model` 也可被 `--model` 选中，参与分档的只有 `models[]`。
+- 派工凭证 `proof.model = { id, label, tier, effort, provider }`；工单记 `assignment.model` 与 `execution.model / modelLabel / modelTier / modelProvider`。`ticket relaunch` 默认沿用记录的模型，`--model <id>` 可换；`ticket reroute` 尽量沿用记录的模型，但额度失败改派优先换宿主。
 - 未显式指定时按关键词与写集大小推断（`inferTier`）：版本整合/迁移/发布 → `deep`；文档/清单/核对且写集 ≤3 → `light`；其余 `standard`。
+
+## 额度按模型判断
+
+模型带 `provider`（且与宿主 `provider` / `providers` 不同）时，只看该渠道的快照与 `manualQuota[].model` 指向该模型的手工额度；否则沿用宿主的渠道与手工额度（旧行为不变）。
+
+- 模型渠道耗尽时，`--host auto` 不选这个模型；同宿主的其它模型若渠道有余量仍可被选中。
+- 快照带 `modelWindows` / `geminiModelWindows` 时，取该模型自己的用量窗口替代同组渠道窗口。
+- `team hosts` 列出每个宿主的全部可选模型及其额度（状态、已用比例、渠道、模型怎么传给 CLI）；`--json` 的 `ranking[].models[]` 与 `team status --json` 的 `hosts[].models[]` 同构。
 
 ## 后台 CLI
 
-`hosts.json` 的 `headless` 模板支持 `{model}`、`{effort}`、`{tier}`；缺值时对应的 `-m` / `model_reasoning_effort` 参数会被清掉，不会传空值。
+`hosts.<id>.headless` 模板支持 `{model}`、`{modelLabel}`、`{effort}`、`{tier}`；缺值时对应的 `-m` / `--model` / `model_reasoning_effort` 参数会被清掉，不会传空值。
 
-headless 只在同一条 `auto` 链的第 2 步使用；`--mode headless` 或 `--launch` 会强制它。启动前会检查命令是否存在，失败按 `ranking` 顺序换下一个可后台宿主，返回值 `headlessAttempts` 列出每次失败原因。
+选中模型传给宿主 CLI 的方式，按优先级：
+
+1. `models[].headless`：整条命令覆盖，用于没有模型参数、靠配置文件或 profile 决定模型的宿主；
+2. `models[].args`：追加到宿主模板，插在 `{prompt}` / `-`（含其前面的 `--`）之前；占位符照常替换；
+3. 模板里的 `{model}`：按选中模型填入；
+4. 都没有：宿主 CLI 不接收模型参数（`team hosts` 标为「CLI 无模型参数」），实际模型由宿主自己的配置决定。
+
+headless 只在同一条 `auto` 链的第 2 步使用；`--mode headless` 或 `--launch` 会强制它。启动前会检查命令是否存在，失败按 `ranking` 顺序换下一个可后台宿主，返回值 `headlessAttempts` 列出每次失败原因。模型维度不改变模式顺序：`--model` 指定时 `routerHost` 没有该模型就跳过 subagent 顺延到提供该模型的后台宿主（`modeSkipped` 记原因）。
+
+### 各宿主 CLI 的模型参数（以本机 `--help` 为准，2026-12 核对）
+
+| 宿主 | 模型参数 | 默认模板 |
+| --- | --- | --- |
+| Codex | `codex exec -m, --model <MODEL>` | `-m {model}` |
+| Cursor | `cursor-agent --model <model>` | `--model {model}` |
+| Claude | `claude -p --model <model>` | `--model {model}` |
+| Gemini | `gemini -m, --model` | `-m {model}` |
+| Zcode | 没有命令行模型参数（只有会话内 `/model [id]`） | 不传模型；要换模型用 `models[].headless` 走别的启动方式，或在 Zcode 里切模型 |
+| DSH | `dsh --profile headless` 没有模型参数，模型由 profile 决定 | 不传模型；不同模型用不同 profile 时配 `models[].headless` |
+| Qoder | 本机未找到可核对的 headless CLI，未核对 | 不内置默认模板；`hosts.qoder.headless` 由使用者按其 `--help` 配置 |
+
+不支持的宿主不要编造参数；模板里写错的参数会让后台启动失败并顺延到别的宿主。
+
+### subagent 模式下的模型
+
+subagent 返回值带 `subagent.model` / `modelLabel`，提示词里写明模型。Router 所在宿主能否给子智能体单独绑定模型取决于该宿主：本 CLI 不猜测任何宿主的配置格式，Router 按宿主官方方式处理，没有官方方式就沿用 Router 当前会话的模型。这是已知缺口。
 
 Codex 默认模板已改为：
 

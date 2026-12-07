@@ -41,6 +41,7 @@ import {
 } from '../../src/router.mjs';
 import { dispatchTicket, rerouteTicket, relaunchTicket } from '../../src/ticket-dispatch.mjs';
 import { routeHost, isQuotaError, loadHosts } from '../../src/host-router.mjs';
+import { DEFAULT_HEADLESS } from '../../src/host-launch.mjs';
 import { loadScores, formatScoreTable } from '../../src/host-scores.mjs';
 import { gitLand, gitStatus } from '../../src/git-maint.mjs';
 import { digestTicket } from '../../src/writeback.mjs';
@@ -103,7 +104,7 @@ function usage() {
   init [--force]
   rules [--json]        # PM interaction rules as JSON (no project required)
   status [--brief] [--json]
-  hosts [--task "文字"] [--scores]     # 宿主额度/排名；--scores 历史成绩表
+  hosts [--task "文字"] [--scores]     # 宿主额度/排名与可选模型；--scores 历史成绩表
   plan "<goal>"                         # new-project stage L2s
   plan --mode takeover --template pintu ["goal"]
   takeover pintu [--goal "..."]         # alias of plan --mode takeover
@@ -121,16 +122,17 @@ function usage() {
                            # 物化工作包 + 拉宿主窗口（非「已建 DSH 子会话」）
   add --id <id> --title <t> --role L2_workstream|L3_executor --parent <id> [--write a,b]
   engage new|out|deliver|in|list|start|returned
-  ticket create|list|assign|report|ask-sponsor|dispatch [--tier light|standard|deep] [--dry-run]
-  ticket dispatch --title "..." [--goal "..."] [--mode auto|subagent|headless|manual]
+  ticket create|list|assign|report|ask-sponsor|dispatch [--tier light|standard|deep] [--model <id>] [--dry-run]
+  ticket dispatch --title "..." [--goal "..."] [--mode auto|subagent|headless|manual] [--model <id>]
                             # 默认 auto：原生子智能体 → 后台 CLI → 人工兜底；默认不开窗
-  ticket relaunch --id T-001 [--mode ...] [--dry-run]   # 同一宿主、同一工作树原地重启
-  ticket reroute --id T-001 [--mode ...] [--dry-run]    # 额度失败自动改派（同一模式顺序）
+                            # --model 显式指定 hosts.json 里的模型 id（优先于 --tier），只在提供该模型的宿主里选
+  ticket relaunch --id T-001 [--mode ...] [--model <id>] [--dry-run]   # 同一宿主、同一工作树原地重启
+  ticket reroute --id T-001 [--mode ...] [--model <id>] [--dry-run]    # 额度失败自动改派（同一模式顺序）
   parallel plan|arrange [--base dir] [--no-worktree] [--nodes a,b]
   intake --goal "..." [--accept "..."] [--non-goal "..."] [--verdict do|narrow|dont]
   scan
   modules plan --title "..." --deliverable "..." [--deps a,b]
-  modules list|dispatch [--mode auto|subagent|headless|manual] [--tier ...] [--ids a,b] [--force]|cancel
+  modules list|dispatch [--mode auto|subagent|headless|manual] [--tier ...] [--model <id>] [--ids a,b] [--force]|cancel
                            # 默认只派依赖已 done/canceled 的模块；--ids 限定范围；--force 解除依赖门
   decide feasibility|request|accept|manager|show|set
   decide manager --ticket T-001 [--session <Codex UUID>]
@@ -140,7 +142,7 @@ function usage() {
 `);
 }
 
-/** team hosts [--task "文字"] [--scores]：额度/排名；--scores 显示宿主×类别成绩表 */
+/** team hosts [--task "文字"] [--scores]：额度/排名与每个宿主的可选模型；--scores 显示宿主×类别成绩表 */
 function cmdHosts(repo, args) {
   const td = teamDir(repo);
   if (args.includes('--scores')) {
@@ -154,24 +156,32 @@ function cmdHosts(repo, args) {
   }
   const text = argVal(args, '--task') || '';
   const tier = argVal(args, '--tier') || undefined;
-  const r = routeHost({ td, text, tier });
+  const model = argVal(args, '--model') || '';
+  const cfg = loadHosts(td);
+  const r = routeHost({ td, text, tier, model, templates: Object.fromEntries(Object.entries(cfg.hosts).map(([id, h]) => [id, h.headless || DEFAULT_HEADLESS[id]])) });
   if (args.includes('--json')) {
     console.log(JSON.stringify(r, null, 2));
     return;
   }
   console.log(`额度来源: ${r.quotaFile}`);
-  console.log(`宿主档案: ${path.join(td, 'hosts.json')}（可编辑擅长标签、模型档与单价）`);
-  console.log(`任务档: ${r.tier}（${r.tierInfo?.reason || ''}）`);
+  console.log(`宿主档案: ${path.join(td, 'hosts.json')}（可编辑擅长标签、模型档与单价；hosts.<id>.models[] 配可选模型）`);
+  console.log(`任务档: ${r.tier}（${r.tierInfo?.reason || ''}）${model ? `  指定模型: ${model}` : ''}`);
   for (const x of r.ranking) {
     const flag = x.eligible ? (x.host === r.host ? '★' : ' ') : '✕';
     const burn = x.burn?.runwayHours != null
       ? `  可撑${x.burn.runwayHours === Infinity ? '∞' : x.burn.runwayHours + 'h'}`
       : '';
     const reset = x.reset?.resetInMin != null ? `  ${x.reset.resetInMin}分后重置` : '';
-    console.log(`${flag} ${x.host.padEnd(7)} 分${String(x.score).padStart(6)}  模型 ${x.model}（${x.modelTier}）  ${x.quota.note}${reset}${burn}  预估¥${x.costCny}`
+    console.log(`${flag} ${x.host.padEnd(7)} 分${String(x.score).padStart(6)}  模型 ${x.modelLabel || x.model}（${x.modelTier}）  ${x.quota.note}${reset}${burn}  预估¥${x.costCny}`
       + (x.matched.length ? `  擅长[${x.matched.join('、')}]` : ''));
+    for (const m of x.models || []) {
+      const mark = m.id === x.model ? '◆' : ' ';
+      const name = m.label && m.label !== m.id ? `${m.id}（${m.label}）` : m.id;
+      const how = { 'model-placeholder': '模板传模型', args: 'models[].args', headless: 'models[].headless', none: '模板未带模型参数（模型不传给 CLI）' }[m.launch] || m.launch;
+      console.log(`      ${mark} ${name}  ${m.tier}  ${m.state}  ${m.note}  渠道 ${m.provider || '未配置'}  ${how}`);
+    }
   }
-  if (text) console.log(`
+  if (text || model) console.log(`
 ${r.reason}`);
 }
 
@@ -232,6 +242,7 @@ function cmdTicket(repo, args) {
       parent: argVal(args, '--parent') || 'pm',
       paths,
       tier: argVal(args, '--tier') || undefined,
+      model: argVal(args, '--model') || '',
       ticketId: argVal(args, '--id') || undefined,
       dryRun: args.includes('--dry-run'),
       spawn: args.includes('--spawn'),
@@ -247,11 +258,12 @@ function cmdTicket(repo, args) {
       ticketId: argVal(args, '--id'),
       dryRun: args.includes('--dry-run'),
       mode: argVal(args, '--mode') || '',
+      model: argVal(args, '--model') || '',
       routerHost: argVal(args, '--router-host') || '',
     });
     console.log(JSON.stringify({
-      ok: r.ok, action: r.action, mode: r.mode, host: r.host, cwd: r.cwd, log: r.log,
-      reason: r.reason, sessionTitle: r.sessionTitle, promptFile: r.promptFile,
+      ok: r.ok, action: r.action, mode: r.mode, host: r.host, model: r.model || '', cwd: r.cwd, log: r.log,
+      command: r.command, reason: r.reason, sessionTitle: r.sessionTitle, promptFile: r.promptFile,
       briefFile: r.briefFile, subagent: r.subagent,
     }, null, 2));
     if (!r.ok) process.exitCode = 2;
@@ -265,10 +277,11 @@ function cmdTicket(repo, args) {
       dryRun: args.includes('--dry-run'),
       spawn: args.includes('--spawn'),
       mode: argVal(args, '--mode') || '',
+      model: argVal(args, '--model') || '',
       routerHost: argVal(args, '--router-host') || '',
     });
     console.log(JSON.stringify({ ok: true, ticket: proof.ticket.id, host: proof.host,
-      mode: proof.mode, modeReason: proof.modeReason, subagent: proof.subagent,
+      mode: proof.mode, model: proof.model?.id || '', modeReason: proof.modeReason, subagent: proof.subagent,
       reason: proof.routing?.reason, humanNext: proof.humanNext }, null, 2));
     return;
   }
@@ -321,9 +334,10 @@ function cmdTicket(repo, args) {
   }
   console.error(`usage: team ticket create|list|assign|report|ask-sponsor|dispatch
   dispatch --title "..." [--goal "..."] [--worker id] [--session 名] [--host auto|codex|dsh|cursor]
-           [--mode auto|subagent|headless|manual] [--router-host id] [--dry-run] [--spawn]
-  relaunch --id T-001 [--mode auto|subagent|headless|manual] [--dry-run]
-  reroute --id T-001 [--exclude host] [--mode ...] [--dry-run]
+           [--mode auto|subagent|headless|manual] [--router-host id] [--tier light|standard|deep] [--model <id>] [--dry-run] [--spawn]
+           # --model 显式指定 hosts.json 里 hosts.<id>.models[] 的模型 id（优先于 --tier），只在提供该模型的宿主里选
+  relaunch --id T-001 [--mode auto|subagent|headless|manual] [--model <id>] [--dry-run]
+  reroute --id T-001 [--exclude host] [--mode ...] [--model <id>] [--dry-run]
   report --kind ${REPORT_KINDS.join('|')} [--conclusion 一行] [--gap 一行] [--deliverable 路径]
   默认 auto：原生子智能体 → 后台 CLI → 人工兜底；默认不开窗，--spawn 才保留旧开窗行为。
   禁止回灌日志或 diff。--attention 不会打断赞助人。`);
@@ -830,6 +844,7 @@ function cmdModules(repo, args) {
       routerHost: argVal(args, '--router-host') || undefined,
       mode: argVal(args, '--mode') || '',
       tier: argVal(args, '--tier') || undefined,
+      model: argVal(args, '--model') || '',
       dryRun: args.includes('--dry-run'),
       spawn: args.includes('--spawn'),
       launch: args.includes('--launch'),

@@ -6,7 +6,14 @@
  *   {gitdir}  主仓 .git 目录      {prompt}  提示词文本
  *   {promptFile} 提示词文件路径
  *   {sessionTitle} 工单会话标题，可传给宿主支持的原生标题参数
+ *   {model}   选中的模型 id（--model 或难度分档）；{modelLabel} 显示名
+ *   {effort} / {tier} 模型档位
  * 模板里用 "-" 表示从 stdin 读提示词（codex / dsh），否则把 {prompt} 当参数传。
+ *
+ * 模型级覆盖（hosts.<id>.models[] 上）：
+ *   args      追加到模板的参数（插在提示词尾部之前：{prompt} / "-" / 旧式 "<" + "{promptFile}"），如 ["--model", "{model}"]
+ *             args 里没有 {model} 时不传模型；模板也没有 {model} 时返回值带 modelNotPassed 说明
+ *   headless  整条命令覆盖，用于没有模型参数、靠配置文件或 profile 决定模型的宿主
  *
  * 只负责「拉起 + 留痕」：Worker 完成后自行 team ticket report；额度失败由 report 自动改派。
  */
@@ -20,20 +27,26 @@ import { readAociCodeContext } from './aoci-context.mjs';
 
 const windowsBackground = fileURLToPath(new URL('./windows-background.mjs', import.meta.url));
 
-/** 默认 headless 模板（与 DEFAULT_HOSTS 的宿主 id 对应；可在 hosts.json 覆盖）
+/**
+ * 默认 headless 模板（与 DEFAULT_HOSTS 的宿主 id 对应；可在 hosts.json 覆盖）
  *  支持 {model}/{effort}/{tier} 占位：按工单难度选档后填入；没有占位符的宿主忽略。
  *  codex 用 stdin（末尾 `-`）喂提示词，避免 Windows cmd 截断多行；禁用用户 config/MCP 缩短启动。
+ *  模型参数以本机 `--help` 为准（2026-12 核对）：
+ *   - codex exec / cursor-agent / claude / gemini：`-m|--model <model>` 已确认，模板带 {model}
+ *   - zcode：没有命令行模型参数（只有会话内 /model），模板不传模型
+ *   - dsh --profile headless：没有模型参数，模型由 profile 决定，模板不传模型
  */
 export const DEFAULT_HEADLESS = {
   codex: ['codex', 'exec', '--ignore-user-config', '--ephemeral', '-C', '{cwd}', '--add-dir', '{team}', '--add-dir', '{gitdir}',
     '-m', '{model}', '-c', 'model_reasoning_effort="{effort}"',
     '-s', 'danger-full-access', '-c', 'approval_policy="never"', '-'],
-  cursor: ['cursor-agent', '-p', '--force', '--trust', '--output-format', 'text',
+  cursor: ['cursor-agent', '-p', '--force', '--trust', '--output-format', 'text', '--model', '{model}',
     '--workspace', '{cwd}', '--add-dir', '{team}', '{prompt}'],
   zcode: ['zcode', '--cwd', '{cwd}', '--mode', 'edit', '-p', '{prompt}'],
   dsh: ['dsh', '--profile', 'headless', '--approval-policy', 'never', '--permission-mode', 'danger-full-access',
     '--add-dir', '{team}', '--add-dir', '{gitdir}', '{prompt}'],
-  claude: ['claude', '-p', '--add-dir', '{team}', '--', '{prompt}'],
+  claude: ['claude', '-p', '--model', '{model}', '--add-dir', '{team}', '--', '{prompt}'],
+  gemini: ['gemini', '-m', '{model}', '--yolo', '{prompt}'],
 };
 
 export function workerSessionTitle(sessionLabel, fallback) {
@@ -41,10 +54,55 @@ export function workerSessionTitle(sessionLabel, fallback) {
   return normalize(sessionLabel) || normalize(fallback);
 }
 
-/** 宿主是否能后台跑：自定义 headless 模板或内置默认命令。 */
-export function hasHeadlessCommand(hostId, hostCfg = {}) {
-  const command = hostCfg?.headless || DEFAULT_HEADLESS[hostId];
-  return Array.isArray(command) && command.length > 0;
+const hasModelPlaceholder = (template) => Array.isArray(template)
+  && template.some((a) => typeof a === 'string' && /\{model\}/.test(a));
+
+/**
+ * 模型怎么到达宿主 CLI：模型级 headless 覆盖 > models[].args 里的 {model} > 模板里的 {model} 占位 > 传不进去（none）。
+ * args 不含 {model} 时不算传模型；此时若模板也没有 {model}，返回 none（launchWorker 会给出 modelNotPassed 说明）。
+ */
+export function modelLaunchVia(template, model = null) {
+  if (model?.headless?.length) return 'headless';
+  if (hasModelPlaceholder(model?.args)) return 'args';
+  if (hasModelPlaceholder(template)) return 'model-placeholder';
+  return 'none';
+}
+
+/** 模板未把模型传给命令行的原因码（派工返回值 modelNotPassed.reason） */
+export const MODEL_NOT_PASSED_REASON = 'template-missing-model-placeholder';
+
+/**
+ * 选中的模型没有到达命令行时的说明；模型已通过 {model} / models[].args / models[].headless 传递，或本次没有选中模型时返回 null。
+ * @param {object} p
+ * @param {string} [p.model] 选中的模型 id
+ * @param {string} p.host 宿主 id
+ * @param {'headless'|'host'|'default'} p.templateVia 实际生效的模板来源
+ */
+export function modelNotPassedNote({ model, host, templateVia }) {
+  if (!model) return null;
+  const source = { headless: 'models[].headless', host: 'hosts.' + host + '.headless', default: '内置默认模板' }[templateVia] || templateVia;
+  return {
+    model,
+    reason: MODEL_NOT_PASSED_REASON,
+    templateVia,
+    note: `模型 ${model} 未传给命令行：宿主 ${host} 实际生效的 headless 模板（${source}）没有 {model} 占位符，`
+      + '该模型也没有配含 {model} 的 models[].args 或 models[].headless；CLI 实际使用的模型由宿主自己的配置决定。'
+      + '要让模型生效，请在模板或 models[].args 里加 {model}，或为该模型配 models[].headless。',
+  };
+}
+
+/** 解析实际使用的 headless 模板：models[].headless > hosts.<id>.headless > 内置默认。 */
+export function headlessTemplate(hostId, hostCfg = {}, model = null) {
+  if (model?.headless?.length) return { template: model.headless, via: 'headless' };
+  const own = hostCfg?.headless;
+  if (Array.isArray(own) && own.length) return { template: own, via: 'host' };
+  const fallback = DEFAULT_HEADLESS[hostId];
+  return { template: Array.isArray(fallback) ? fallback : null, via: 'default' };
+}
+
+/** 宿主是否能后台跑：自定义/模型级 headless 模板或内置默认命令。 */
+export function hasHeadlessCommand(hostId, hostCfg = {}, model = null) {
+  return Boolean(headlessTemplate(hostId, hostCfg, model).template?.length);
 }
 
 /** 预演/计划路径：不建工作树，只给出将要使用的目录与分支。 */
@@ -169,11 +227,14 @@ export function writeWorkerBrief({ td, ticket, host, writeSet, cwd, branch, prom
   const currentBranch = git(cwd, ['branch', '--show-current']).out || null;
   const codeContext = (writeSet?.length || ticket.readPath) && (!branch || branch === currentBranch)
     ? checkoutCodeContext(cwd, writeSet, ticket.readPath) : null;
+  const workBranch = branch ?? currentBranch;
+  const commitInstruction = `在本工作树分支提交，提交信息以 "${id}:" 开头。不要 push，不要合并到 main。`;
   const brief = {
     schemaVersion: 1,
     ticket: { id, title, goal: goalSummary, goalHasDetails: Boolean(goal && goal.trim() !== goalSummary) },
     assignment: { workerId: assignment.workerId, sessionLabel: assignment.sessionLabel, host },
-    workspace: { cwd, branch: branch ?? currentBranch, writeSet },
+    workspace: { cwd, branch: workBranch, writeSet },
+    commit: { branch: workBranch, messagePrefix: `${id}:`, instruction: commitInstruction },
     ...(codeContext ? { codeContext } : {}),
     report: {
       cwd: path.dirname(td),
@@ -208,16 +269,33 @@ function fill(template, vars) {
   return template.map((a) => a.replace(/\{(\w+)\}/g, (_, k) => (vars[k] ?? `{${k}}`)));
 }
 
-/** 去掉模板里因缺值而留下的空 -m / model_reasoning_effort；其它空参数保持原样。 */
+/** 去掉模板里因缺值而留下的空 -m / --model / model_reasoning_effort；其它空参数保持原样。 */
 function cleanArgv(argv) {
   const out = [];
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
-    if (a === '-m' && (!argv[i + 1] || argv[i + 1] === '')) { i += 1; continue; }
+    if ((a === '-m' || a === '--model') && (!argv[i + 1] || argv[i + 1] === '')) { i += 1; continue; }
+    if (/^--model=$/.test(a)) continue;
     if (a === '-c' && /^model_reasoning_effort=""$/.test(argv[i + 1] || '')) { i += 1; continue; }
     out.push(a);
   }
   return out;
+}
+
+/**
+ * 模型级 args 插到提示词尾部之前："-"/"{prompt}"/"{promptFile}"，连同其前面的 "--" 和旧式 stdin 重定向 "<"；
+ * 没有提示词参数就追加到末尾。这样 "-" 始终是最后一个参数，旧式 "<" + "{promptFile}" 仍能被识别并去掉。
+ */
+function insertModelArgs(template, extra) {
+  if (!extra.length) return template;
+  let at = -1;
+  for (let i = template.length - 1; i >= 0; i -= 1) {
+    const a = template[i];
+    if (a === '-' || /\{prompt\}|\{promptFile\}/.test(a)) { at = i; break; }
+  }
+  if (at < 0) return [...template, ...extra];
+  while (at > 0 && (template[at - 1] === '--' || template[at - 1] === '<')) at -= 1;
+  return [...template.slice(0, at), ...extra, ...template.slice(at)];
 }
 
 /** Worker 启动提示：指向工作包 + 工作树 / 回写约定 */
@@ -238,13 +316,15 @@ export function workerPrompt({ ticketId, sessionTitle, promptFile, cwd, branch, 
 
 /**
  * 后台拉起一个 Worker。
- * @param {object} [p.model] 选中的模型档 {id, effort, tier}；用于填 headless 模板的 {model}/{effort}/{tier}
+ * @param {object} [p.model] 选中的模型 {id, label, effort, tier, args, headless}；
+ *   用于填 headless 模板的 {model}/{effort}/{tier}，args 追加参数，headless 覆盖整条命令
  * @param {boolean} [p.dryRun] 计划模式：不启动进程、不建工作树，但仍写 brief / prompt（TEAM_OPEN_DRY 用）
  * @param {boolean} [p.preview] --dry-run 预演：不落盘、不建工作树、不启动进程
- * @returns {{ok:boolean, pid?:number, log?:string, command?:string[], reason?:string, cwd?:string}}
+ * @returns {{ok:boolean, pid?:number, log?:string, command?:string[], reason?:string, cwd?:string, model?:string, modelLabel?:string, modelVia?:string,
+ *   modelNotPassed?:null|{model:string, reason:string, templateVia:string, note:string}}}
  */
 export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLabel, promptFile, brief, td, codeRepo, teamCli, dryRun = false, preview = false, links = [], model = null }) {
-  const command = hostCfg.headless || DEFAULT_HEADLESS[host];
+  const { template: command, via: templateVia } = headlessTemplate(host, hostCfg, model);
   const title = workerSessionTitle(sessionLabel, ticketId);
   const notLaunched = { title, status: 'not-launched' };
   if (!command?.length) {
@@ -267,10 +347,9 @@ export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLa
   if (!wt.ok) return { ok: false, reason: `工作树创建失败：${wt.reason}`, sessionTitle: notLaunched };
   const runs = path.join(td, 'runs');
   if (!preview) fs.mkdirSync(runs, { recursive: true });
+  // 预演也物化结构化工单：派工凭证要返回可核对的 brief，且它不属于 .team 状态。
   const briefFile = brief
-    ? (preview
-      ? workerBriefPath(td, brief.ticket)
-      : writeWorkerBrief({ ...brief, td, host, cwd: wt.cwd, branch: wt.branch, promptFile, teamCli }))
+    ? writeWorkerBrief({ ...brief, td, host, cwd: wt.cwd, branch: wt.branch, promptFile, teamCli })
     : null;
   const prompt = briefFile
     ? briefPrompt({ ticketId, title, briefFile, promptFile })
@@ -284,25 +363,34 @@ export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLa
   const pointer = briefFile
     ? `工单「${title}」。先读结构化工单 JSON：${briefFile}。执行及回写说明：${pFile}`
     : `工单「${title}」。读取并严格执行这个文件里的全部指示（Worker 工作包）：${pFile}`;
+  const modelId = model?.id || hostCfg.model?.id || '';
   const vars = {
     cwd: wt.cwd, team: td, gitdir: wt.gitdir, prompt: pointer, promptFile: pFile,
-    model: model?.id || hostCfg.model?.id || '',
+    model: modelId,
+    modelLabel: model?.label || '',
     effort: model?.effort || '',
     tier: model?.tier || '',
     sessionTitle: title,
   };
-  const { template, via } = sessionTitleTemplate(host, command);
-  // Older Claude templates express file input with a shell redirect. The
-  // launcher already owns stdin, so remove the literal redirect arguments.
-  const legacyStdin = isDirectClaude(host, template)
-    && template.at(-2) === '<' && template.at(-1) === '{promptFile}';
+  const modelVia = modelLaunchVia(command, model);
+  const modelNotPassed = modelVia === 'none'
+    ? modelNotPassedNote({ model: modelId, host, templateVia })
+    : null;
+  const { template, via } = sessionTitleTemplate(host, insertModelArgs(command, model?.args || []));
+  // Older templates (often Claude wrappers) express file input with a shell
+  // redirect. The launcher already owns stdin, so remove the literal redirect
+  // arguments regardless of which host id owns the template.
+  const legacyStdin = template.at(-2) === '<' && template.at(-1) === '{promptFile}';
   const argv = cleanArgv(fill(legacyStdin ? template.slice(0, -2) : template, vars));
   const log = path.join(runs, `${workerId}.${host}.log`);
   const viaStdin = legacyStdin || argv.at(-1) === '-';
   const record = { ok: true, host, ticketId, workerId, cwd: wt.cwd, branch: wt.branch, log,
     ...(wt.fallback ? { worktreeFallback: wt.fallback } : {}),
     ...(briefFile ? { briefFile } : {}),
-    model: model?.id || hostCfg.model?.id || '', tier: model?.tier || '', effort: model?.effort || '',
+    model: modelId, modelLabel: model?.label || '', modelVia, modelProvider: model?.provider || '',
+    /** 选中模型没能传给命令行时的说明（模板没有 {model}）；null 表示模型已传或本次没有选中模型 */
+    modelNotPassed,
+    tier: model?.tier || '', effort: model?.effort || '',
     sessionTitle: { title, via, status: via === 'pm' ? 'pm-only' : planned ? 'planned' : 'requested' },
     command: argv.map((a) => (a === pointer ? '<prompt>' : a)) };
   if (preview) return { ...record, preview: true, prompt, dryRun: true };
@@ -363,8 +451,10 @@ export function subagentPrompt({ ticketId, sessionTitle, promptFile, briefFile, 
  *
  * @param {boolean} [p.dryRun] 计划模式：不建工作树，但仍写 brief / prompt（TEAM_OPEN_DRY 用）
  * @param {boolean} [p.preview] --dry-run 预演：不落盘、不建工作树、不启动进程
+ * @param {object} [p.model] 选中的模型 {id, label, provider}；原生子智能体返回值带上它。
+ *   Router 所在宿主能否给子智能体单独绑定模型取决于该宿主（见 skill/references/routing.md），这里不猜配置格式。
  */
-export function launchSubagent({ host, hostCfg = {}, ticketId, workerId, sessionLabel, promptFile, brief, td, codeRepo, teamCli, dryRun = false, preview = false, links = [] }) {
+export function launchSubagent({ host, hostCfg = {}, ticketId, workerId, sessionLabel, promptFile, brief, td, codeRepo, teamCli, dryRun = false, preview = false, links = [], model = null }) {
   const title = workerSessionTitle(sessionLabel, ticketId);
   const planned = dryRun || preview;
   let wt;
@@ -411,9 +501,12 @@ export function launchSubagent({ host, hostCfg = {}, ticketId, workerId, session
     promptFile: subagentFile,
     prompt,
     sessionTitle: workerSessionTitle(sessionLabel, ticketId),
+    model: model?.id || hostCfg.model?.id || '',
+    ...(model ? { modelLabel: model.label || '', modelProvider: model.provider || '' } : {}),
     ...(wt.fallback ? { worktreeFallback: wt.fallback } : {}),
     ...(planned ? { planned: true } : {}),
     ...(preview ? { preview: true } : {}),
-    next: `用宿主原生 subagent 工具启动：cwd=${wt.cwd}，prompt 读取 ${subagentFile}。不要开窗，也不要让赞助人粘贴。`,
+    next: `用宿主原生 subagent 工具启动：cwd=${wt.cwd}，prompt 读取 ${subagentFile}。不要开窗，也不要让赞助人粘贴。`
+      + (model?.id ? `模型 ${model.id}${model.label && model.label !== model.id ? `（${model.label}）` : ''}：宿主支持给子智能体单独绑定模型时按其官方方式设置，否则沿用 Router 当前会话模型。` : ''),
   };
 }

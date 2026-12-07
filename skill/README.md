@@ -41,6 +41,20 @@ team ticket dispatch --title "..." --mode headless --router-host dsh --dry-run
 - 没有可后台宿主才 manual，`humanNext` 写明降级原因。
 - `--dry-run` 不落盘、不建工作树、不启动进程；默认不开窗，只有 `--spawn` 保留旧开窗行为。
 
+### 指定模型（`--model`）
+
+`hosts.<id>.models[]` 给每个宿主配可选模型（`id`、`label`、可选 `provider` / `tier` / `tags` / `context` / `inPrice` / `outPrice`，没写的沿用宿主默认值）：
+
+```bash
+team hosts --task "修复配置脚本"                               # 每个宿主的可选模型及额度
+team ticket dispatch --title "..." --mode headless --model glm-5 --dry-run
+```
+
+- `--model <id>` 优先于 `--tier`，只在提供该模型的宿主里选；不指定时按难度分档在各宿主的 `models` 里挑。
+- 模型带 `provider` 时额度按该渠道快照判断，耗尽的模型不选。
+- 后台启动：模板 `{model}` 占位、`models[].args` 追加参数、`models[].headless` 覆盖整条命令。Zcode、DSH 的 CLI 没有模型参数，见 [routing.md](references/routing.md) 的对照表。
+- 凭证与工单记录实际模型；subagent 返回值带模型，但能否给子智能体单独绑定模型取决于 Router 所在宿主。
+
 ## 为什么是"技能 + 项目内 CLI"
 
 | 方案 | 问题 |

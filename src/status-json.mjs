@@ -15,7 +15,8 @@ import {
   rollupParent,
 } from './pm-files.mjs';
 import { decisionSnapshot } from './orchestrator.mjs';
-import { loadHosts } from './host-router.mjs';
+import { loadHosts, loadQuotaSnapshots, hostModelsView } from './host-router.mjs';
+import { DEFAULT_HEADLESS } from './host-launch.mjs';
 
 /** Board may use draft|pending_integrate; JSON contract is ready|in_progress|blocked|done|cancelled */
 function mapOrgState(state) {
@@ -135,6 +136,13 @@ export function buildStatusJson(repoRoot, teamDir) {
   const hostCfg = loadHosts(teamDir);
   const ticketStore = loadTickets(teamDir);
   const modeByTicket = new Map((ticketStore.tickets || []).map((t) => [t.id, t.execution?.mode || t.assignment?.mode || '']));
+  const modelByTicket = new Map((ticketStore.tickets || []).map((t) => [t.id, t.execution?.model || t.assignment?.model || '']));
+  // 每个宿主可选模型及其额度（--model <id> 的可选范围）
+  const quota = loadQuotaSnapshots(hostCfg);
+  const modelsByHost = Object.fromEntries(Object.entries(hostCfg.hosts || {}).map(([id, h]) => [
+    id,
+    hostModelsView(h, quota.snapshots, hostCfg, Date.now(), h.headless || DEFAULT_HEADLESS[id]),
+  ]));
   const parent = {
     id: 'goal',
     parentId: null,
@@ -195,8 +203,8 @@ export function buildStatusJson(repoRoot, teamDir) {
     },
     /** Worker→Router 短回写。没有日志、没有 diff。 */
     writebacks: buildWritebacks(teamDir),
-    workers: buildWorkers(teamDir).map((w) => ({ ...w, mode: modeByTicket.get(w.ticketId) || '' })),
-    hosts: buildHostsView(teamDir),
+    workers: buildWorkers(teamDir).map((w) => ({ ...w, mode: modeByTicket.get(w.ticketId) || '', model: modelByTicket.get(w.ticketId) || '' })),
+    hosts: buildHostsView(teamDir).map((h) => ({ ...h, models: modelsByHost[h.host] || [] })),
     /** 派工执行模式默认值：auto / routerHost / 声明 nativeSubagent 的宿主。 */
     dispatch: {
       defaultMode: 'auto',

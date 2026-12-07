@@ -2,8 +2,11 @@
  * 能力与成本感知派工：综合「能力匹配、额度余量、重置时间、消耗速度、harness、单价」挑宿主与模型档。
  *
  * - 宿主档案与价目表：<repo>/.team/hosts.json（首次使用写入默认值，可手改）
+ * - 模型：hosts.<id>.models[] 通用化（id / label / provider / tier / tags / context / inPrice / outPrice /
+ *   args / headless），没写的字段沿用宿主默认值；--model <id> 显式指定，优先于 --tier。
  * - 额度来源：AI 桌宠（ai-pet）落盘的渠道快照 state.json（只读，不联网、不碰密钥）。
  *   路径优先级：TEAM_QUOTA_FILE > hosts.json quotaFile > %APPDATA%/AI 桌宠/state.json
+ *   模型带 provider 时按该渠道的快照判断额度，否则沿用宿主的 provider。
  * - 消耗速度：每次路由把快照采样进 .team/quota-history.json，按最近 6 小时首尾差估 runway。
  * - 输出：选中的宿主 / 模型档、一行理由与完整排名，供 dispatch-proof 留痕。
  */
@@ -12,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { loadScores, classifyTask, historyFor, historyBoost, DEFAULT_SCORES } from './host-scores.mjs';
 import { loadHistory, recordSnapshots, burnFor } from './quota-history.mjs';
+import { DEFAULT_HEADLESS, modelLaunchVia } from './host-launch.mjs';
 
 /** 默认宿主档案：tags 是擅长领域关键词，provider 对应 ai-pet 渠道 id。 */
 export const DEFAULT_HOSTS = {
@@ -196,16 +200,40 @@ export function quotaState(snap, cfg, now = Date.now()) {
 }
 
 /**
+ * 模型级窗口：ai-pet 快照带 modelWindows / geminiModelWindows 时，取该模型自己的用量窗口，
+ * 替换掉同组（group == key）的渠道级窗口；没有模型窗口就沿用整份渠道快照。
+ */
+function snapshotForModel(snap, modelId) {
+  const want = String(modelId || '').toLowerCase();
+  if (!snap || !want) return snap;
+  const list = [...(Array.isArray(snap.modelWindows) ? snap.modelWindows : []),
+    ...(Array.isArray(snap.geminiModelWindows) ? snap.geminiModelWindows : [])];
+  const hit = list.find((w) => w && [w.id, w.model, w.name, w.label]
+    .some((v) => typeof v === 'string' && v.toLowerCase() === want));
+  if (!hit || !Number.isFinite(Number(hit.usedPercent))) return snap;
+  const base = Array.isArray(snap.windows) ? snap.windows : [];
+  const kept = base.filter((w) => !(hit.group && w && w.key === hit.group));
+  return { ...snap, windows: [...kept, { label: hit.label || modelId, usedPercent: Number(hit.usedPercent), resetsAt: hit.resetsAt, resetAt: hit.resetAt }] };
+}
+
+/**
  * 宿主额度：合并 ai-pet 渠道快照（provider / providers）与手工额度（manualQuota），
  * 取余量最好的一份——任一来源有额度即可派。免费额度标记 free，用于成本归零。
+ *
+ * 模型带自己的 provider（与宿主 provider 不同）时，只看该渠道的快照与 manualQuota[].model 指向该模型的手工额度；
+ * 否则沿用宿主的 provider / providers / manualQuota（旧行为不变）。
  */
-export function hostQuota(host, snapshots, cfg, now = Date.now()) {
+export function hostQuota(host, snapshots, cfg, now = Date.now(), model = null) {
   const sources = [];
-  const ids = [...(host.providers || []), ...(host.provider ? [host.provider] : [])];
-  for (const id of [...new Set(ids)]) {
-    sources.push({ ...quotaState(snapshots[id], cfg, now), source: id, free: false });
+  const hostIds = [...new Set([...(host.providers || []), ...(host.provider ? [host.provider] : [])])];
+  const modelProvider = model?.provider ? String(model.provider) : '';
+  const modelScoped = Boolean(modelProvider && !hostIds.includes(modelProvider));
+  const ids = modelScoped ? [modelProvider] : hostIds;
+  for (const id of ids) {
+    sources.push({ ...quotaState(snapshotForModel(snapshots[id], model?.id), cfg, now), source: id, free: false });
   }
   for (const m of host.manualQuota || []) {
+    if (modelScoped && m.model !== model.id) continue;
     const tokens = Number(m.tokens) || 0;
     const ok = tokens > 0;
     sources.push({
@@ -277,24 +305,133 @@ export function taskNeeds({ text = '', category } = {}) {
   };
 }
 
-/** 选模型档：同宿主若有 models 数组，按难度取最近档；否则用宿主默认模型。 */
-export function selectModel(host, tier) {
-  const models = Array.isArray(host.models) ? host.models.filter((m) => m && m.id) : [];
+/** 模型 id 会进入命令行：只放行模型名常见字符，拒绝空白、引号与 shell 元字符。 */
+const MODEL_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:/@[\]=,+~-]*$/;
+
+export function badModel(message, extra = {}) {
+  const err = new Error(message);
+  err.code = 'BAD_MODEL';
+  Object.assign(err, extra);
+  return err;
+}
+
+/** 校验 --model / models[].id：非法字符直接报错，不拼进命令行；空值表示“不指定”，原样返回。 */
+export function assertModelId(id) {
+  const value = String(id ?? '').trim();
+  if (!value) return '';
+  if (!value || value.length > 120 || !MODEL_ID_RE.test(value)) {
+    throw badModel(`模型 id 只能包含字母、数字与 . _ : / @ [ ] = , + ~ -：${JSON.stringify(String(id ?? '').slice(0, 60))}`);
+  }
+  return value;
+}
+
+/** 宿主默认模型：旧配置的 model 可能是字符串（只有 id）。 */
+function hostBaseModel(host) {
+  const m = host?.model;
+  if (typeof m === 'string') return { id: m };
+  return m && typeof m === 'object' ? m : {};
+}
+
+/** 宿主级默认值：models[] 没写的字段从这里继承。 */
+export function hostModelDefaults(host) {
+  const base = hostBaseModel(host);
+  return {
+    id: base.id || '',
+    label: '',
+    tier: 'standard',
+    effort: '',
+    priceFactor: 1,
+    tags: [],
+    provider: host?.provider || '',
+    context: Number(host?.context) || 0,
+    inPrice: base.inPrice,
+    outPrice: base.outPrice,
+    currency: base.currency,
+    unit: base.unit,
+    args: [],
+    headless: null,
+  };
+}
+
+function normalizeModelEntry(host, entry, source) {
+  const d = hostModelDefaults(host);
+  const tags = Array.isArray(entry.tags) ? entry.tags : (entry.tags ? [entry.tags] : []);
+  const args = Array.isArray(entry.args) ? entry.args.filter((a) => typeof a === 'string') : [];
+  const headless = Array.isArray(entry.headless) && entry.headless.length ? entry.headless.filter((a) => typeof a === 'string') : null;
+  return {
+    ...d,
+    ...entry,
+    id: String(entry.id),
+    label: entry.label ? String(entry.label) : '',
+    tier: entry.tier || d.tier,
+    effort: entry.effort || d.effort,
+    priceFactor: Number(entry.priceFactor) || 1,
+    tags,
+    provider: entry.provider ? String(entry.provider) : d.provider,
+    context: Number(entry.context) || d.context,
+    inPrice: entry.inPrice ?? d.inPrice,
+    outPrice: entry.outPrice ?? d.outPrice,
+    args,
+    headless,
+    source,
+  };
+}
+
+/**
+ * 宿主可选模型：models[] 全部条目 + 宿主默认 model（未在 models[] 里出现时追加，source=host-default）。
+ * 难度分档只在 models[] 里挑；默认模型仅供 --model 显式指定与 hosts 列表展示。
+ */
+export function hostModelEntries(host) {
+  const models = Array.isArray(host?.models) ? host.models : [];
+  const list = models
+    .filter((m) => m && typeof m === 'object' && m.id)
+    .map((m) => normalizeModelEntry(host, m, 'model'));
+  const defaults = hostModelDefaults(host);
+  if (defaults.id && !list.some((m) => m.id.toLowerCase() === defaults.id.toLowerCase())) {
+    list.push(normalizeModelEntry(host, { id: defaults.id }, 'host-default'));
+  }
+  return list;
+}
+
+/** 按 id（大小写不敏感）或 label 找模型；找不到返回 null。 */
+export function findHostModel(host, modelId) {
+  const want = String(modelId ?? '').trim();
+  if (!want) return null;
+  const entries = hostModelEntries(host);
+  return entries.find((m) => m.id === want)
+    || entries.find((m) => m.id.toLowerCase() === want.toLowerCase())
+    || entries.find((m) => m.label === want)
+    || null;
+}
+
+/**
+ * 选模型档：显式 --model 优先（优先于 --tier）；否则同宿主若有 models 数组，按难度取最近档；
+ * 否则用宿主默认模型。
+ * @param {string} [host.id] 仅用于错误提示
+ */
+export function selectModel(host, tier, { modelId = '' } = {}) {
+  const entries = hostModelEntries(host);
+  if (modelId) {
+    const hit = findHostModel(host, modelId);
+    if (!hit) {
+      throw badModel(`宿主 ${host?.label || host?.id || '?'} 没有模型 ${modelId}；可选：${entries.map((m) => m.id).join('、') || '（未配置）'}`, {
+        host: host?.id || '',
+        available: entries.map((m) => m.id),
+      });
+    }
+    return { ...hit, tier: hit.tier || 'standard' };
+  }
+  const models = entries.filter((m) => m.source === 'model');
   if (!models.length) {
-    return { id: host.model?.id || '', tier: tier || 'standard', effort: '', priceFactor: 1, context: host.context || 0, source: 'host' };
+    return { ...hostModelDefaults(host), tier: tier || 'standard', source: 'host' };
   }
   const order = tier === 'light' ? ['light', 'standard', 'deep']
     : tier === 'deep' ? ['deep', 'standard', 'light']
       : ['standard', 'deep', 'light'];
   const pick = order.map((x) => models.find((m) => m.tier === x)).find(Boolean) || models[0];
   return {
-    id: pick.id,
+    ...pick,
     tier: pick.tier || tier || 'standard',
-    effort: pick.effort || '',
-    priceFactor: Number(pick.priceFactor) || 1,
-    context: Number(pick.context) || host.context || 0,
-    tags: pick.tags || [],
-    source: 'model',
   };
 }
 
@@ -323,14 +460,37 @@ export function harnessFit(host, needs, model) {
   return { score: Math.round(score * 10) / 10, notes, context, canRun, canOpenWindow };
 }
 
-/** 估算工单成本（CNY）：按目标文字长度粗估输入输出 token。 */
-export function estimateCostCny(host, text, cfg, priceFactor = 1) {
-  const m = host.model || {};
+/** 估算工单成本（CNY）：按目标文字长度粗估输入输出 token。单价优先用模型自己的 inPrice/outPrice。 */
+export function estimateCostCny(host, text, cfg, model = null) {
+  const base = host.model || {};
+  const m = typeof model === 'number' ? { ...base, priceFactor: model } : { ...base, ...(model || {}) };
   const len = String(text || '').length;
   const inTok = 60000 + len * 400;                         // 读仓 + 上下文
   const outTok = 8000 + len * 60;                          // 改动与回写
   const fx = cfg.fx[m.currency] || 1;
-  return ((inTok * (m.inPrice || 0) + outTok * (m.outPrice || 0)) / 1e6) * fx * priceFactor;
+  return ((inTok * (m.inPrice || 0) + outTok * (m.outPrice || 0)) / 1e6) * fx * (Number(m.priceFactor) || 1);
+}
+
+/**
+ * 每个宿主可选模型及其额度（team hosts / status --json 用）。
+ * @param {string[]} [template] 宿主 headless 模板；用于标出模型能否真正传给 CLI
+ */
+export function hostModelsView(host, snapshots, cfg, now = Date.now(), template = null) {
+  return hostModelEntries(host).map((m) => {
+    const q = hostQuota(host, snapshots, cfg, now, m);
+    return {
+      id: m.id,
+      label: m.label || m.id,
+      tier: m.tier,
+      provider: m.provider || '',
+      default: m.source === 'host-default',
+      state: q.state,
+      headroom: Math.round(q.headroom * 100) / 100,
+      note: q.note,
+      free: !!q.free,
+      launch: modelLaunchVia(template, m),
+    };
+  });
 }
 
 /**
@@ -342,10 +502,14 @@ export function estimateCostCny(host, text, cfg, priceFactor = 1) {
  * @param {Record<string,number>} [p.load] 本批已分配到各宿主的工单数（并行打散）
  * @param {{snapshots:object}} [p.quota] 预读的额度快照（测试注入）
  * @param {(id:string, host:object) => boolean} [p.filterHost] 只保留满足条件的宿主（如必须能后台启动）
+ * @param {string} [p.model] --model <id>：只在提供该模型的宿主里挑；没有任何宿主提供时抛 BAD_MODEL
+ * @param {string[]} [p.templates] 各宿主 headless 模板（可选，仅用于 models 列表的 launch 标记）
  */
-export function routeHost({ td, text, paths = [], exclude = [], load = {}, quota, tier, now = Date.now(), filterHost }) {
+export function routeHost({ td, text, paths = [], exclude = [], load = {}, quota, tier, model = '', now = Date.now(), filterHost, templates = {} }) {
   const cfg = loadHosts(td);
   const q = quota || loadQuotaSnapshots(cfg);
+  const modelId = String(model || '').trim();
+  if (modelId) assertModelId(modelId);
   // 每次路由采样一次，供消耗速度/runway 估计；测试注入的快照也会进入临时目录。
   const histStore = recordSnapshots(td, q.snapshots, now);
   // 历史成绩：标题/目标归类后按「宿主 × 类别」平滑打分，样本少时影响小
@@ -353,17 +517,27 @@ export function routeHost({ td, text, paths = [], exclude = [], load = {}, quota
   const category = classifyTask(text);
   const tierInfo = tier
     ? { tier, reason: '显式指定', signals: [] }
-    : inferTier({ text, paths, category });
+    : modelId
+      ? { tier: 'standard', reason: `显式模型 ${modelId}`, signals: [] }
+      : inferTier({ text, paths, category });
   const needs = taskNeeds({ text, category });
   const prior = scores.prior || DEFAULT_SCORES.prior;
   const ranking = [];
+  const missingModel = [];
   for (const [id, host] of Object.entries(cfg.hosts)) {
     if (exclude.includes(id)) continue;
     if (filterHost && !filterHost(id, host)) continue;
-    const model = selectModel(host, tierInfo.tier);
+    let mdl;
+    try {
+      mdl = selectModel(host, tierInfo.tier, { modelId });
+    } catch (e) {
+      if (e.code !== 'BAD_MODEL') throw e;
+      missingModel.push(`${id}（可选：${(e.available || []).join('、') || '无'}）`);
+      continue;
+    }
     const cap = capabilityScore(host, text);
-    const modelCap = capabilityScore({ tags: model.tags || [] }, text);
-    const quotaInfo = hostQuota(host, q.snapshots, cfg, now);
+    const modelCap = capabilityScore({ tags: mdl.tags || [] }, text);
+    const quotaInfo = hostQuota(host, q.snapshots, cfg, now, mdl);
     let burn = quotaInfo.source ? burnFor(histStore, quotaInfo.source, now) : null;
     // 历史样本不足时，用 ai-pet 快照的 todayUsage 估算余额还能撑几天（保守按今日消耗延续）。
     if (!burn && quotaInfo.balance != null && quotaInfo.source) {
@@ -380,8 +554,8 @@ export function routeHost({ td, text, paths = [], exclude = [], load = {}, quota
         };
       }
     }
-    const harness = harnessFit(host, needs, model);
-    const cost = quotaInfo.free ? 0 : estimateCostCny(host, text, cfg, model.priceFactor);
+    const harness = harnessFit(host, needs, mdl);
+    const cost = quotaInfo.free ? 0 : estimateCostCny(host, text, cfg, mdl);
     // 并发打满（本批已派数 ≥ parallel）后大幅降分：先分散给别的宿主，全满才回落
     const used = load[id] || 0;
     const cap0 = Math.max(1, host.parallel || 1);
@@ -431,9 +605,13 @@ export function routeHost({ td, text, paths = [], exclude = [], load = {}, quota
       matched: cap.matched,
       quota: quotaInfo,
       costCny: Math.round(cost * 100) / 100,
-      model: model.id,
-      modelTier: model.tier,
-      effort: model.effort,
+      model: mdl.id,
+      modelLabel: mdl.label || '',
+      modelTier: mdl.tier,
+      modelProvider: mdl.provider || '',
+      modelSpec: mdl,
+      effort: mdl.effort,
+      models: hostModelsView(host, q.snapshots, cfg, now, templates[id]),
       burn,
       harness: { score: harness.score, notes: harness.notes },
       reset: { resetAt: quotaInfo.resetAt || null, resetInMin: quotaInfo.resetInMin ?? null },
@@ -450,6 +628,9 @@ export function routeHost({ td, text, paths = [], exclude = [], load = {}, quota
   }
   ranking.sort((a, b) => (b.eligible - a.eligible) || (b.score - a.score));
   const pick = ranking.find((r) => r.eligible);
+  if (!pick && modelId && !ranking.length) {
+    throw badModel(`没有宿主提供模型 ${modelId}：${missingModel.join('；') || '没有符合条件的宿主'}`, { model: modelId });
+  }
   if (!pick) {
     const resets = ranking
       .filter((r) => !r.eligible && r.quota.resetAt)
@@ -480,6 +661,8 @@ export function routeHost({ td, text, paths = [], exclude = [], load = {}, quota
   return {
     host: pick.host,
     model: pick.model,
+    modelLabel: pick.modelLabel,
+    modelSpec: pick.modelSpec,
     tier: pick.modelTier,
     reason,
     ranking,
@@ -510,8 +693,11 @@ function explicitHost(host) {
   return value && !['auto', 'generic', 'both'].includes(value) ? value : '';
 }
 
-/** subagent 模式候选：routerHost 声明 nativeSubagent，额度可用且未超出 parallel。 */
-function subagentCandidate({ cfg, requestedHost, routerHost, exclude = [], quota, load, now }) {
+/**
+ * subagent 模式候选：routerHost 声明 nativeSubagent，额度可用且未超出 parallel。
+ * --model 指定时 routerHost 必须提供该模型，且按该模型的额度判断。
+ */
+function subagentCandidate({ cfg, requestedHost, routerHost, exclude = [], quota, load, now, tier, modelId }) {
   const id = String(routerHost || cfg.routerHost || '').trim().toLowerCase();
   if (!id) return { ok: false, reason: '未配置 routerHost（hosts.json 顶层 routerHost 或 --router-host）' };
   if (exclude.includes(id)) return { ok: false, reason: `routerHost=${id} 已在本工单宿主历史里` };
@@ -521,7 +707,14 @@ function subagentCandidate({ cfg, requestedHost, routerHost, exclude = [], quota
   if (requestedHost && requestedHost !== id) {
     return { ok: false, reason: `显式 --host=${requestedHost} 与 routerHost=${id} 不一致` };
   }
-  const state = hostQuota(host, quota.snapshots, cfg, now);
+  let mdl = null;
+  if (modelId) {
+    mdl = findHostModel(host, modelId);
+    if (!mdl) return { ok: false, reason: `routerHost=${id} 没有模型 ${modelId}` };
+  } else {
+    mdl = selectModel(host, tier || 'standard');
+  }
+  const state = hostQuota(host, quota.snapshots, cfg, now, mdl);
   if (state.state === 'exhausted') return { ok: false, reason: `${id} 额度不可用：${state.note}` };
   const cap = Math.max(1, Number(host.parallel) || 1);
   const used = Number(load[id]) || 0;
@@ -530,18 +723,20 @@ function subagentCandidate({ cfg, requestedHost, routerHost, exclude = [], quota
     ok: true,
     host: id,
     quota: state,
+    model: mdl,
     reason: `routerHost=${id} 声明 nativeSubagent，${state.note}，并发 ${used}/${cap}`,
   };
 }
 
 /**
- * 选派工执行模式与宿主。auto 的顺序固定：subagent → headless → manual。
+ * 选派工执行模式与宿主。auto 的顺序固定：subagent → headless → manual；模型维度不改变该顺序。
  *
  * @param {object} p
  * @param {string} p.td
  * @param {'auto'|'subagent'|'headless'|'manual'} [p.mode]
  * @param {string} [p.host] 显式宿主；auto/generic 时交给路由
  * @param {string} [p.routerHost] 覆盖 hosts.json 的 routerHost
+ * @param {string} [p.model] --model <id>：显式指定模型，优先于 --tier；没有任何宿主提供时抛 BAD_MODEL
  * @param {(id:string, host:object) => boolean} [p.background] 宿主是否有可后台执行的 headless 命令
  * @param {boolean} [p.skipSubagent] 跳过 subagent（subagent 启动失败后的顺延）
  */
@@ -556,6 +751,7 @@ export function selectDispatchMode({
   load = {},
   quota,
   tier,
+  model = '',
   background = () => true,
   skipSubagent = false,
   now = Date.now(),
@@ -564,10 +760,29 @@ export function selectDispatchMode({
   const cfg = loadHosts(td);
   const requestedHost = explicitHost(host);
   const q = quota || loadQuotaSnapshots(cfg);
+  const modelId = assertModelId(model || '');
+  if (modelId) {
+    // 模型维度：只在提供该模型的宿主里选；没有宿主提供属于配置错误，直接报错。
+    // 显式 --host 与 --model 同时给出：先指出该宿主没有这个模型，再谈全局
+    const own = cfg.hosts[requestedHost];
+    if (requestedHost && !findHostModel(own || {}, modelId)) {
+      throw badModel(`宿主 ${requestedHost} 没有模型 ${modelId}；可选：${hostModelEntries(own || {}).map((m) => m.id).join('、') || '无'}`, { model: modelId, host: requestedHost });
+    }
+    const owners = Object.entries(cfg.hosts).filter(([, h]) => findHostModel(h, modelId));
+    if (!owners.length) {
+      const menu = Object.entries(cfg.hosts)
+        .map(([id, h]) => `${id}[${hostModelEntries(h).map((m) => m.id).join('、') || '无'}]`)
+        .join('；');
+      throw badModel(`没有宿主提供模型 ${modelId}。可选：${menu}`, { model: modelId });
+    }
+  }
   const skipped = [];
-  const sub = subagentCandidate({ cfg, requestedHost, routerHost, exclude, quota: q, load, now });
+  const sub = subagentCandidate({ cfg, requestedHost, routerHost, exclude, quota: q, load, now, tier, modelId });
   if (!sub.ok) skipped.push({ mode: 'subagent', reason: sub.reason });
   const routerHostId = String(routerHost || cfg.routerHost || '').trim().toLowerCase();
+  const tierInfo = tier
+    ? { tier, reason: '显式指定', signals: [] }
+    : inferTier({ text, paths });
 
   const tryHeadless = () => {
     // 显式宿主只考虑它自己；否则在全部宿主里按能力/额度排名。
@@ -581,11 +796,13 @@ export function selectDispatchMode({
         text,
         paths,
         tier,
+        model: modelId,
         quota: q,
         exclude: [...excluded],
         load,
         now,
         filterHost: (id, cfgHost) => background(id, cfgHost),
+        templates: Object.fromEntries(Object.entries(cfg.hosts).map(([id, h]) => [id, h.headless || DEFAULT_HEADLESS[id]])),
       });
       return { ok: true, routing };
     } catch (e) {
@@ -593,18 +810,24 @@ export function selectDispatchMode({
     }
   };
 
+  const manualModel = () => {
+    const target = cfg.hosts[requestedHost || sub.host || routerHostId];
+    return target ? (modelId ? findHostModel(target, modelId) : selectModel(target, tierInfo.tier)) : null;
+  };
+
   if (want === 'manual') {
     return {
       mode: 'manual',
       host: requestedHost || sub.host || routerHostId || 'generic',
       routerHost: routerHostId,
+      model: manualModel(),
       reason: '显式 manual：请人工新开 Worker 会话',
       skipped,
     };
   }
 
   if (want === 'subagent') {
-    if (sub.ok) return { mode: 'subagent', host: sub.host, routerHost: sub.host, reason: sub.reason, quota: sub.quota, skipped };
+    if (sub.ok) return { mode: 'subagent', host: sub.host, routerHost: sub.host, model: sub.model, reason: sub.reason, quota: sub.quota, skipped };
     const err = new Error(`subagent 模式不可用：${sub.reason}`);
     err.code = 'BAD_MODE';
     throw err;
@@ -629,7 +852,7 @@ export function selectDispatchMode({
 
   // auto：subagent 优先，其次 headless，最后 manual。
   if (!skipSubagent && sub.ok) {
-    return { mode: 'subagent', host: sub.host, routerHost: sub.host, reason: sub.reason, quota: sub.quota, skipped };
+    return { mode: 'subagent', host: sub.host, routerHost: sub.host, model: sub.model, reason: sub.reason, quota: sub.quota, skipped };
   }
   const picked = tryHeadless();
   if (picked.ok) {
