@@ -10,6 +10,7 @@ import { acquire, release, loadLeases } from '../../src/lease.mjs';
 import { enqueue, runHead, loadQueue } from '../../src/gate.mjs';
 import { buildStatusJson } from '../../src/status-json.mjs';
 import { renderHumanStatus } from '../../src/status-view.mjs';
+import { buildStatusBrief, renderStatusBrief } from '../../src/status-brief.mjs';
 import {
   ensureEngagements,
   addDraft,
@@ -36,11 +37,28 @@ import {
   assignTicket,
   reportTicket,
   askSponsor,
+  appendNote,
   REPORT_KINDS,
 } from '../../src/router.mjs';
-import { dispatchTicket } from '../../src/ticket-dispatch.mjs';
+import { dispatchTicket, rerouteTicket, relaunchTicket } from '../../src/ticket-dispatch.mjs';
 import { handoffRouter } from '../../src/router-term.mjs';
+import { routeHost, isQuotaError, loadHosts } from '../../src/host-router.mjs';
+import { DEFAULT_HEADLESS } from '../../src/host-launch.mjs';
+import { loadScores, formatScoreTable } from '../../src/host-scores.mjs';
 import { gitLand, gitStatus } from '../../src/git-maint.mjs';
+import { listFlasks, pruneFlasks } from '../../src/flasks.mjs';
+import { drainInbox, peekInbox } from '../../src/inbox.mjs';
+import {
+  atlasStatus,
+  checkAtlasImpact,
+  readAtlasCodeContext,
+  scanAtlas,
+  setAtlasEntry,
+} from '../../src/atlas.mjs';
+import { clearHostCooldown, listCooldowns } from '../../src/circuit-breaker.mjs';
+import { createFanoutGroup, listFanoutGroups, pickFanoutWinner } from '../../src/fanout.mjs';
+import { summarizeTelemetry } from '../../src/telemetry.mjs';
+import { waitForLiveWorkers } from '../../src/live-stream.mjs';
 import { digestTicket } from '../../src/writeback.mjs';
 import { syncSponsorHandoff } from '../../src/orchestrator.mjs';
 import {
@@ -52,6 +70,7 @@ import {
   decideFeasibility,
   decideRequest,
   decideAccept,
+  registerAcceptanceManager,
   showDecision,
   setPolicy,
   deliverPack,
@@ -110,7 +129,9 @@ function refreshSessions(td) {
 function usage() {
   console.log(`team <command>
   init [--force]
-  status [--json]
+  rules [--json]        # PM interaction rules as JSON (no project required)
+  status [--brief] [--json]
+  hosts [--task "文字"] [--scores]     # 宿主额度/排名与可选模型；--scores 历史成绩表
   plan "<goal>"                         # new-project stage L2s
   plan --mode takeover --template pintu ["goal"]
   takeover pintu [--goal "..."]         # alias of plan --mode takeover
@@ -128,14 +149,22 @@ function usage() {
                            # 物化工作包 + 拉宿主窗口（非「已建 DSH 子会话」）
   add --id <id> --title <t> --role L2_workstream|L3_executor --parent <id> [--write a,b]
   engage new|out|deliver|in|list|start|returned
-  ticket create|list|assign|report|ask-sponsor|dispatch
+  ticket create|list|assign|report|ask-sponsor|dispatch [--tier light|standard|deep] [--model <id>] [--dry-run]
+  ticket dispatch --title "..." [--goal "..."] [--mode auto|subagent|headless|manual] [--model <id>]
+                            # 默认 auto：原生子智能体 → 后台 CLI → 人工兜底；默认不开窗
+                            # --model 显式指定 hosts.json 里的模型 id（优先于 --tier），只在提供该模型的宿主里选
+  ticket relaunch --id T-001 [--mode ...] [--model <id>] [--dry-run]   # 同一宿主、同一工作树原地重启
+  ticket reroute --id T-001 [--mode ...] [--model <id>] [--dry-run]    # 额度失败自动改派（同一模式顺序）
   router handoff [--host codex|zcode|cursor|dsh|claude|chatgpt]
+  note --text "..." [--by manager]   # 追加到 .team/NOTES.md（Router 决策公告）
   parallel plan|arrange [--base dir] [--no-worktree] [--nodes a,b]
   intake --goal "..." [--accept "..."] [--non-goal "..."] [--verdict do|narrow|dont]
   scan
   modules plan --title "..." --deliverable "..." [--deps a,b]
-  modules list|dispatch|cancel
-  decide feasibility|request|accept|show|set
+  modules list|dispatch [--mode auto|subagent|headless|manual] [--tier ...] [--model <id>] [--ids a,b] [--force]|cancel
+                           # 默认只派依赖已 done/canceled 的模块；--ids 限定范围；--force 解除依赖门
+  decide feasibility|request|accept|manager|show|set
+  decide manager --ticket T-001 [--session <Codex UUID>]
                            # set 也可写 Zcode / Codex 模型（原样保存，不拆 providerId/modelId）。
                            # 同一宿主的 Router 与 Worker 不能是同一个字符串。
                            #   --zcode-router <model> [--zcode-router-thought <level>]
@@ -148,7 +177,73 @@ function usage() {
   deliver pack
   git status
   git land --module <id> [--into main] [--gate cmd] [--message 一行] [--bounce]
+  distill --module <id> [--into main] [--gate cmd] [--message 一行] [--bounce]   # Schlenk alias of git land
+  siphon [--host codex|zcode|cursor|dsh|claude|antigravity]                      # Schlenk alias of router handoff
+  flasks [list|prune] [--into main] [--dry-run] [--include-external] [--json]    # 集中反应瓶工作树查看与抽真空回收
+  inbox [peek|drain] [--force] [--json]                                          # 防冲刷审批屏障与合并回调收件箱
+  atlas scan|status|set|check|context                                            # 原生轻量代码图谱 .team/atlas.jsonl
+  fanout [--slices a,b | --race N] | list | pick --group FO-001 --winner T-002   # 分片并行扇出与 Best-of-N 竞速
+  cooldowns [list|clear --host <id>] [--json]                                    # 宿主 429 熔断冷却状态与手动复位
+  telemetry [--json]                                                             # 静默实验遥测统计（.team/telemetry.jsonl）
+  wait [--ids w1,w2] [--timeout-sec 600]                                         # 等待后台无头 Worker 完成（防宿主 Job Object 强杀）
 `);
+}
+
+/** team hosts [--task "文字"] [--scores]：额度/排名与每个宿主的可选模型；--scores 显示宿主×类别成绩表 */
+function cmdHosts(repo, args) {
+  const td = teamDir(repo);
+  if (args.includes('--scores')) {
+    const store = loadScores(td);
+    if (args.includes('--json')) {
+      console.log(JSON.stringify(store, null, 2));
+      return;
+    }
+    console.log(formatScoreTable(store));
+    return;
+  }
+  const text = argVal(args, '--task') || '';
+  const tier = argVal(args, '--tier') || undefined;
+  const model = argVal(args, '--model') || '';
+  const cfg = loadHosts(td);
+  const r = routeHost({ td, text, tier, model, templates: Object.fromEntries(Object.entries(cfg.hosts).map(([id, h]) => [id, h.headless || DEFAULT_HEADLESS[id]])) });
+  if (args.includes('--json')) {
+    console.log(JSON.stringify(r, null, 2));
+    return;
+  }
+  console.log(`额度来源: ${r.quotaFile}`);
+  console.log(`宿主档案: ${path.join(td, 'hosts.json')}（可编辑擅长标签、模型档与单价；hosts.<id>.models[] 配可选模型）`);
+  console.log(`任务档: ${r.tier}（${r.tierInfo?.reason || ''}）${model ? `  指定模型: ${model}` : ''}`);
+  for (const x of r.ranking) {
+    const flag = x.eligible ? (x.host === r.host ? '★' : ' ') : '✕';
+    const burn = x.burn?.runwayHours != null
+      ? `  可撑${x.burn.runwayHours === Infinity ? '∞' : x.burn.runwayHours + 'h'}`
+      : '';
+    const reset = x.reset?.resetInMin != null ? `  ${x.reset.resetInMin}分后重置` : '';
+    console.log(`${flag} ${x.host.padEnd(7)} 分${String(x.score).padStart(6)}  模型 ${x.modelLabel || x.model}（${x.modelTier}）  ${x.quota.note}${reset}${burn}  预估¥${x.costCny}`
+      + (x.matched.length ? `  擅长[${x.matched.join('、')}]` : ''));
+    for (const m of x.models || []) {
+      const mark = m.id === x.model ? '◆' : ' ';
+      const name = m.label && m.label !== m.id ? `${m.id}（${m.label}）` : m.id;
+      const how = { 'model-placeholder': '模板传模型', args: 'models[].args', headless: 'models[].headless', none: '模板未带模型参数（模型不传给 CLI）' }[m.launch] || m.launch;
+      console.log(`      ${mark} ${name}  ${m.tier}  ${m.state}  ${m.note}  渠道 ${m.provider || '未配置'}  ${how}`);
+    }
+  }
+  if (text || model) console.log(`
+${r.reason}`);
+}
+
+function cmdNote(repo, args) {
+  const td = teamDir(repo);
+  if (!fs.existsSync(td)) {
+    console.error('no .team — run team init');
+    process.exitCode = 2;
+    return;
+  }
+  const note = appendNote(td, {
+    text: argVal(args, '--text'),
+    by: argVal(args, '--by') || 'manager',
+  });
+  console.log(JSON.stringify(note, null, 2));
 }
 
 function cmdTicket(repo, args) {
@@ -203,14 +298,70 @@ function cmdTicket(repo, args) {
       worker: argVal(args, '--worker') || undefined,
       session: argVal(args, '--session') || undefined,
       host: argVal(args, '--host') || 'generic',
+      routerHost: argVal(args, '--router-host') || undefined,
+      mode: argVal(args, '--mode') || '',
       parent: argVal(args, '--parent') || 'pm',
       paths,
+      tier: argVal(args, '--tier') || undefined,
+      model: argVal(args, '--model') || '',
       ticketId: argVal(args, '--id') || undefined,
       dryRun: args.includes('--dry-run'),
-      spawn: !args.includes('--no-spawn'),
+      spawn: args.includes('--spawn'),
+      launch: args.includes('--launch'),
+      codeRepo: argVal(args, '--code-repo') || undefined,
+      seedTicketId: argVal(args, '--seed') || '',
+      maxWip: Number(argVal(args, '--max-wip')) || 0,
+      force: args.includes('--force'),
     });
+    if (args.includes('--wait') && !args.includes('--dry-run') && proof.mode === 'headless' && proof.worker?.id) {
+      const timeoutSec = Number(argVal(args, '--timeout-sec')) || 600;
+      proof.waited = waitForLiveWorkers(td, { workerIds: [proof.worker.id], timeoutMs: timeoutSec * 1000 });
+    }
     console.log(JSON.stringify(proof, null, 2));
     if (!proof.ok) process.exitCode = 2;
+    return;
+  }
+  if (sub === 'relaunch' || sub === 'wake') {
+    const r = relaunchTicket(repo, td, {
+      ticketId: argVal(args, '--id'),
+      dryRun: args.includes('--dry-run'),
+      mode: argVal(args, '--mode') || '',
+      model: argVal(args, '--model') || '',
+      routerHost: argVal(args, '--router-host') || '',
+      resume: sub === 'wake' || args.includes('--resume'),
+      note: argVal(args, '--note') || '',
+    });
+    let waited = null;
+    if (args.includes('--wait') && !args.includes('--dry-run') && r.ok && r.mode === 'headless') {
+      const t = listTickets(td).tickets.find((x) => x.id === argVal(args, '--id'));
+      const wid = t?.assignment?.workerId;
+      const timeoutSec = Number(argVal(args, '--timeout-sec')) || 600;
+      if (wid) waited = waitForLiveWorkers(td, { workerIds: [wid], timeoutMs: timeoutSec * 1000 });
+    }
+    console.log(JSON.stringify({
+      ok: r.ok, action: r.action, mode: r.mode, host: r.host, model: r.model || '', cwd: r.cwd, log: r.log,
+      command: r.command, reason: r.reason, sessionTitle: r.sessionTitle, promptFile: r.promptFile,
+      briefFile: r.briefFile, subagent: r.subagent,
+      ...(r.resumedSessionId ? { resumedSessionId: r.resumedSessionId } : {}),
+      ...(waited ? { waited } : {}),
+    }, null, 2));
+    if (!r.ok) process.exitCode = 2;
+    return;
+  }
+  if (sub === 'reroute') {
+    const exclude = (argVal(args, '--exclude') || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const proof = rerouteTicket(repo, td, {
+      ticketId: argVal(args, '--id'),
+      exclude,
+      dryRun: args.includes('--dry-run'),
+      spawn: args.includes('--spawn'),
+      mode: argVal(args, '--mode') || '',
+      model: argVal(args, '--model') || '',
+      routerHost: argVal(args, '--router-host') || '',
+    });
+    console.log(JSON.stringify({ ok: true, ticket: proof.ticket.id, host: proof.host,
+      mode: proof.mode, model: proof.model?.id || '', modeReason: proof.modeReason, subagent: proof.subagent,
+      reason: proof.routing?.reason, humanNext: proof.humanNext }, null, 2));
     return;
   }
   if (sub === 'report') {
@@ -223,6 +374,13 @@ function cmdTicket(repo, args) {
       deliverable: argVal(args, '--deliverable') || '',
       stage: argVal(args, '--stage') || '',
       attention: argVal(args, '--attention') || null,
+      atlas: argAll(args, '--atlas'),
+      verified: argAll(args, '--verified'),
+      deadEnds: argAll(args, '--dead-end'),
+      nextSteps: argAll(args, '--next-step'),
+      artifacts: argAll(args, '--artifact'),
+      sessionId: argVal(args, '--session-id') || '',
+      parentSessionId: argVal(args, '--parent-session-id') || '',
     });
     console.log(JSON.stringify({
       ok: true,
@@ -231,6 +389,22 @@ function cmdTicket(repo, args) {
       writeback: digestTicket(result.ticket),
       sponsorInterrupt: false,
     }, null, 2));
+    // 额度失败（403 / 额度不足 / rate limit）：自动改派到下一个可用宿主
+    const kind = argVal(args, '--kind') || '';
+    const text = `${argVal(args, '--gap') || ''} ${argVal(args, '--conclusion') || ''} ${argVal(args, '--summary') || ''}`;
+    if (kind !== 'ready' && isQuotaError(text) && !args.includes('--no-reroute')) {
+      try {
+        const proof = rerouteTicket(repo, td, {
+          ticketId: argVal(args, '--id'),
+          dryRun: args.includes('--dry-run'),
+          spawn: args.includes('--spawn'),
+        });
+        console.log(JSON.stringify({ rerouted: true, host: proof.host, mode: proof.mode,
+          reason: proof.routing?.reason, humanNext: proof.humanNext }, null, 2));
+      } catch (e) {
+        console.log(JSON.stringify({ rerouted: false, error: e.message }, null, 2));
+      }
+    }
     return;
   }
   if (sub === 'ask-sponsor') {
@@ -245,8 +419,14 @@ function cmdTicket(repo, args) {
     return;
   }
   console.error(`usage: team ticket create|list|assign|report|ask-sponsor|dispatch
-  dispatch --title "..." [--goal "..."] [--worker id] [--session 名] [--host codex|chatgpt|zcode|cursor|dsh]
+  dispatch --title "..." [--goal "..."] [--worker id] [--session 名] [--host auto|codex|dsh|cursor]
+           [--mode auto|subagent|headless|manual] [--router-host id] [--tier light|standard|deep] [--model <id>] [--dry-run] [--spawn]
+           # --model 显式指定 hosts.json 里 hosts.<id>.models[] 的模型 id（优先于 --tier），只在提供该模型的宿主里选
+  relaunch --id T-001 [--mode auto|subagent|headless|manual] [--model <id>] [--dry-run]
+  reroute --id T-001 [--exclude host] [--mode ...] [--model <id>] [--dry-run]
   report --kind ${REPORT_KINDS.join('|')} [--conclusion 一行] [--gap 一行] [--deliverable 路径]
+         [--session-id <id>] [--parent-session-id <id>]
+  默认 auto：原生子智能体 → 后台 CLI → 人工兜底；默认不开窗，--spawn 才保留旧开窗行为。
   禁止回灌日志或 diff。--attention 不会打断赞助人。`);
   process.exitCode = 1;
 }
@@ -328,6 +508,11 @@ function cmdStatus(repo, args) {
   }
   const snap = buildStatusJson(repo, td);
   syncSponsorHandoff(repo, td, snap);
+  if (args.includes('--brief')) {
+    const brief = buildStatusBrief(snap, listTickets(td).tickets);
+    console.log(args.includes('--json') ? JSON.stringify(brief) : renderStatusBrief(brief));
+    return;
+  }
   if (args.includes('--json')) {
     console.log(JSON.stringify(snap, null, 2));
     return;
@@ -741,11 +926,29 @@ function cmdModules(repo, args) {
     return;
   }
   if (sub === 'dispatch') {
-    console.log(JSON.stringify(dispatchModules(repo, teamDir(repo), {
+    const td = teamDir(repo);
+    const out = dispatchModules(repo, td, {
       host: argVal(args, '--host') || 'generic',
+      routerHost: argVal(args, '--router-host') || undefined,
+      mode: argVal(args, '--mode') || '',
+      tier: argVal(args, '--tier') || undefined,
+      model: argVal(args, '--model') || '',
       dryRun: args.includes('--dry-run'),
-      spawn: !args.includes('--no-spawn'),
-    }), null, 2));
+      spawn: args.includes('--spawn'),
+      launch: args.includes('--launch'),
+      codeRepo: argVal(args, '--code-repo') || undefined,
+      ids: (argVal(args, '--ids') || '').split(',').map((s) => s.trim()).filter(Boolean),
+      force: args.includes('--force'),
+      managerSessionId: process.env.CODEX_THREAD_ID,
+    });
+    if (args.includes('--wait') && !args.includes('--dry-run')) {
+      const headlessIds = (out.dispatched || []).filter((d) => d.mode === 'headless' && d.workerId).map((d) => d.workerId);
+      if (headlessIds.length) {
+        const timeoutSec = Number(argVal(args, '--timeout-sec')) || 600;
+        out.waited = waitForLiveWorkers(td, { workerIds: headlessIds, timeoutMs: timeoutSec * 1000 });
+      }
+    }
+    console.log(JSON.stringify(out, null, 2));
     return;
   }
   if (sub === 'cancel') {
@@ -793,6 +996,18 @@ function cmdDecide(repo, args) {
       missing: argAll(rest, '--missing'),
       conclusion: argVal(rest, '--conclusion') || '',
       deliverable: argVal(rest, '--deliverable') || '',
+      ticketId: argVal(rest, '--ticket') || '',
+      host: argVal(rest, '--host') || '',
+      score: argVal(rest, '--score'),
+      fixups: argVal(rest, '--fixups'),
+      managerSessionId: process.env.CODEX_THREAD_ID,
+    }), null, 2));
+    return;
+  }
+  if (sub === 'manager') {
+    console.log(JSON.stringify(registerAcceptanceManager(teamDir(repo), {
+      ticketId: argVal(rest, '--ticket'),
+      sessionId: argVal(rest, '--session') || undefined,
     }), null, 2));
     return;
   }
@@ -821,7 +1036,7 @@ function cmdDecide(repo, args) {
     }), null, 2));
     return;
   }
-  console.error('usage: team decide feasibility|request|accept|show|set');
+  console.error('usage: team decide feasibility|request|accept|manager|show|set');
   console.error('  set [--pass-line n] [--threshold name] [--zcode-router <model>] [--zcode-router-thought <level>] [--zcode-worker <model>] [--zcode-worker-thought <level>] [--clear-zcode-router] [--clear-zcode-worker] [--codex-router <model>] [--codex-router-thought <level>] [--codex-worker <model>] [--codex-worker-thought <level>] [--clear-codex-router] [--clear-codex-worker]');
   process.exitCode = 1;
 }
@@ -845,6 +1060,7 @@ function cmdGit(repo, args) {
       gate: argVal(rest, '--gate') || '',
       message: argVal(rest, '--message') || '',
       bounce: rest.includes('--bounce'),
+      keepFlask: rest.includes('--keep-flask'),
       irreversible,
       maxDiverge: maxRaw === '' ? undefined : Number(maxRaw),
     });
@@ -869,6 +1085,75 @@ function cmdRouter(repo, args) {
   process.exitCode = 1;
 }
 
+function cmdFlasks(repo, args) {
+  const sub = args[0] && !args[0].startsWith('--') ? args[0] : 'list';
+  if (sub === 'list') {
+    const res = listFlasks(repo);
+    if (args.includes('--json')) {
+      console.log(JSON.stringify(res, null, 2));
+      return;
+    }
+    if (!res.ok) {
+      console.error(res.reason || '非 git 仓库');
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`主仓库：${res.mainRepo}`);
+    console.log(`集中反应瓶架：${res.flasksRoot}`);
+    if (!res.flasks.length) {
+      console.log('当前无挂载的反应瓶工作树。');
+      return;
+    }
+    for (const f of res.flasks) {
+      const flag = !f.exists ? 'missing' : (f.dirty ? `dirty(${f.dirtyCount})` : 'clean');
+      console.log(`  [${f.kind}] ${f.branch} · ${flag} · ${f.path}`);
+    }
+    return;
+  }
+  if (sub === 'prune' || sub === 'clean') {
+    const res = pruneFlasks(repo, {
+      into: argVal(args, '--into') || 'main',
+      dryRun: args.includes('--dry-run'),
+      includeExternal: args.includes('--include-external'),
+    });
+    console.log(JSON.stringify(res, null, 2));
+    if (!res.ok) process.exitCode = 1;
+    return;
+  }
+  console.error('usage: schlenk flasks [list|prune] [--into main] [--dry-run] [--include-external] [--json]');
+  process.exitCode = 1;
+}
+
+function cmdInbox(repo, args) {
+  const td = requireTeam(repo);
+  if (!td) return;
+  const sub = args[0] && !args[0].startsWith('--') ? args[0] : 'peek';
+  const snap = buildStatusJson(repo, td);
+  if (sub === 'peek') {
+    const res = peekInbox(td, { personQueue: snap.personQueue });
+    if (args.includes('--json')) {
+      console.log(JSON.stringify(res, null, 2));
+    } else {
+      if (res.barrier.note) console.log(res.barrier.note);
+      if (!res.items.length) console.log('收件箱为空。');
+      for (const item of res.items) {
+        console.log(`  [${item.kind}] ${item.ticketId} ${item.title} · ${item.conclusion || item.gap}`);
+      }
+    }
+    return;
+  }
+  if (sub === 'drain') {
+    const res = drainInbox(td, {
+      personQueue: snap.personQueue,
+      force: args.includes('--force'),
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+  console.error('usage: schlenk inbox [peek|drain] [--force] [--json]');
+  process.exitCode = 1;
+}
+
 function cmdDeliver(repo, args) {
   const td = teamDir(repo);
   if (!fs.existsSync(td)) {
@@ -884,12 +1169,194 @@ function cmdDeliver(repo, args) {
   console.log(JSON.stringify(deliverPack(repo, td), null, 2));
 }
 
+function cmdAtlas(repo, args) {
+  const td = requireTeam(repo);
+  if (!td) return;
+  const sub = args[0] && !args[0].startsWith('--') ? args[0] : 'status';
+  const rest = args[0] && !args[0].startsWith('--') ? args.slice(1) : args;
+  const asJson = rest.includes('--json');
+
+  if (sub === 'scan') {
+    const paths = (argVal(rest, '--paths') || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const res = scanAtlas(repo, td, { paths });
+    if (asJson) console.log(JSON.stringify(res, null, 2));
+    else console.log(`Atlas 扫描完成：总计 ${res.total} 个源码文件（鲜活语义 ${res.freshSemantic} / 过期 ${res.staleSemantic} / 仅骨架 ${res.skeletonOnly}）。`);
+    return;
+  }
+  if (sub === 'status') {
+    const res = atlasStatus(repo, td);
+    if (asJson) {
+      console.log(JSON.stringify(res, null, 2));
+    } else if (!res.exists) {
+      console.log('尚未建立 .team/atlas.jsonl（可运行 slk atlas scan 零成本扫描静态骨架）。');
+    } else {
+      console.log(`Atlas 状态：共 ${res.total} 条（鲜活语义 ${res.freshSemantic} / 语义过期 ${res.staleSemantic} / 待补语义骨架 ${res.skeletonOnly} / 磁盘缺失 ${res.missingOnDisk}）`);
+    }
+    return;
+  }
+  if (sub === 'set') {
+    const relPath = argVal(rest, '--path');
+    const F = rest.includes('--f') ? argVal(rest, '--f') : undefined;
+    const S = rest.includes('--s') ? argVal(rest, '--s') : undefined;
+    const R = rest.includes('--r') ? argVal(rest, '--r').split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+    const A = rest.includes('--a') ? argVal(rest, '--a').split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+    const res = setAtlasEntry(repo, td, { path: relPath, F, S, R, A });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+  if (sub === 'check') {
+    const paths = (argVal(rest, '--paths') || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const res = checkAtlasImpact(repo, td, {
+      changedPaths: paths,
+      branch: argVal(rest, '--branch') || '',
+      base: argVal(rest, '--into') || 'main',
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+  if (sub === 'context') {
+    const paths = (argVal(rest, '--paths') || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const res = readAtlasCodeContext(repo, td, paths, argVal(rest, '--read') || null);
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+  console.error('usage: schlenk atlas scan|status|set|check|context [--json]');
+  process.exitCode = 1;
+}
+
+function cmdFanout(repo, args) {
+  const td = requireTeam(repo);
+  if (!td) return;
+  const sub = args[0] && !args[0].startsWith('--') ? args[0] : 'run';
+  if (sub === 'list') {
+    console.log(JSON.stringify(listFanoutGroups(td), null, 2));
+    return;
+  }
+  if (sub === 'pick') {
+    const rest = args.slice(1);
+    const res = pickFanoutWinner(repo, td, {
+      groupId: argVal(rest, '--group'),
+      winnerTicketId: argVal(rest, '--winner'),
+      vacuumLosers: !rest.includes('--keep-losers'),
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  const rest = sub === 'run' && args[0] === 'run' ? args.slice(1) : args;
+  const title = argVal(rest, '--title');
+  const goal = argVal(rest, '--goal') || '';
+  const slices = (argVal(rest, '--slices') || '').split(',').map((s) => s.trim()).filter(Boolean);
+  const raceN = Number(argVal(rest, '--race')) || 0;
+  if (!title || (!slices.length && raceN < 2)) {
+    console.error('usage: schlenk fanout --title "..." [--goal "..."] (--slices "a,b" | --race 2) [--host auto] [--mode auto|headless|subagent] [--dry-run] [--wait]');
+    process.exitCode = 1;
+    return;
+  }
+  const mode = slices.length ? 'shard' : 'race';
+  const items = slices.length
+    ? slices.map((slice, idx) => ({ idx: idx + 1, slice, paths: [slice] }))
+    : Array.from({ length: raceN }, (_, idx) => ({
+      idx: idx + 1,
+      slice: `race-${idx + 1}`,
+      paths: (argVal(rest, '--paths') || '').split(',').map((s) => s.trim()).filter(Boolean),
+    }));
+
+  const host = argVal(rest, '--host') || 'auto';
+  const dispatchMode = argVal(rest, '--mode') || '';
+  const dryRun = rest.includes('--dry-run');
+  const seedTicketId = argVal(rest, '--seed') || '';
+  const entries = [];
+  const load = {};
+  const usedRaceHosts = [];
+  const headlessWorkerIds = [];
+
+  for (const item of items) {
+    const baseOpts = {
+      title: `${title} [${item.slice}]`,
+      goal: mode === 'shard' ? `${goal ? goal + ' ' : ''}本分片目标：${item.slice}`.trim() : goal,
+      worker: `w-fo-${Date.now().toString(36).slice(-4)}-${item.idx}`,
+      session: `${title}-${item.slice}`,
+      host,
+      load,
+      mode: dispatchMode,
+      paths: item.paths,
+      seedTicketId,
+      dryRun,
+      force: true,
+      codeRepo: argVal(rest, '--code-repo') || undefined,
+    };
+    let proof;
+    if (mode === 'race' && host === 'auto' && usedRaceHosts.length) {
+      try {
+        proof = dispatchTicket(repo, td, { ...baseOpts, exclude: [...usedRaceHosts] });
+      } catch {
+        proof = dispatchTicket(repo, td, baseOpts);
+      }
+    } else {
+      proof = dispatchTicket(repo, td, baseOpts);
+    }
+    if (proof.host) {
+      load[proof.host] = (load[proof.host] || 0) + 1;
+      if (mode === 'race') usedRaceHosts.push(proof.host);
+    }
+    if (proof.mode === 'headless' && proof.worker?.id) headlessWorkerIds.push(proof.worker.id);
+    entries.push({
+      ticketId: proof.ticket.id,
+      workerId: proof.worker.id,
+      host: proof.host,
+      mode: proof.mode,
+      slice: item.slice,
+      branch: proof.headless?.branch || proof.subagent?.branch || '',
+      cwd: proof.headless?.cwd || proof.subagent?.cwd || '',
+    });
+  }
+
+  const group = dryRun ? { id: 'FO-DRY', mode, title, goal, status: 'dry-run', entries } : createFanoutGroup(td, { mode, title, goal, entries });
+  let waited = null;
+  if (rest.includes('--wait') && !dryRun && headlessWorkerIds.length) {
+    const timeoutSec = Number(argVal(rest, '--timeout-sec')) || 600;
+    waited = waitForLiveWorkers(td, { workerIds: headlessWorkerIds, timeoutMs: timeoutSec * 1000 });
+  }
+  console.log(JSON.stringify({ ok: true, group, ...(waited ? { waited } : {}) }, null, 2));
+}
+
+function cmdCooldowns(repo, args) {
+  const td = requireTeam(repo);
+  if (!td) return;
+  const sub = args[0] && !args[0].startsWith('--') ? args[0] : 'list';
+  if (sub === 'clear') {
+    const host = argVal(args.slice(1), '--host');
+    if (!host) {
+      console.error('usage: schlenk cooldowns clear --host <id>');
+      process.exitCode = 1;
+      return;
+    }
+    console.log(JSON.stringify(clearHostCooldown(td, host), null, 2));
+    return;
+  }
+  console.log(JSON.stringify({ ok: true, cooldowns: listCooldowns(td) }, null, 2));
+}
+
+function cmdTelemetry(repo) {
+  const td = requireTeam(repo);
+  if (!td) return;
+  console.log(JSON.stringify({ ok: true, telemetry: summarizeTelemetry(td) }, null, 2));
+}
+
 function main() {
   const args = process.argv.slice(2);
   const cmd = args[0];
-  const repo = findRepo();
   try {
     if (!cmd || cmd === '-h' || cmd === '--help') return usage();
+    // 任何位置带 -h/--help 都只打印用法：绝不因为误带 --help 而执行 confirm / intake / dispatch 等写操作。
+    if (args.includes('-h') || args.includes('--help')) return usage();
+    if (cmd === 'rules') {
+      const rules = JSON.parse(fs.readFileSync(new URL('../pm-rules.json', import.meta.url), 'utf8'));
+      console.log(JSON.stringify(rules));
+      return;
+    }
+    const repo = findRepo();
     if (cmd === 'init') return cmdInit(repo, args.slice(1));
     if (cmd === 'status') return cmdStatus(repo, args.slice(1));
     if (cmd === 'plan') {
@@ -948,7 +1415,9 @@ function main() {
       return;
     }
     if (cmd === 'engage') return cmdEngage(repo, args.slice(1));
+    if (cmd === 'hosts') return cmdHosts(repo, args.slice(1));
     if (cmd === 'ticket') return cmdTicket(repo, args.slice(1));
+    if (cmd === 'note') return cmdNote(repo, args.slice(1));
     if (cmd === 'parallel') return cmdParallel(repo, args.slice(1));
     if (cmd === 'intake') return cmdIntake(repo, args.slice(1));
     if (cmd === 'scan') return cmdScan(repo);
@@ -956,7 +1425,26 @@ function main() {
     if (cmd === 'decide') return cmdDecide(repo, args.slice(1));
     if (cmd === 'deliver') return cmdDeliver(repo, args.slice(1));
     if (cmd === 'router') return cmdRouter(repo, args.slice(1));
+    if (cmd === 'siphon') return cmdRouter(repo, ['handoff', ...args.slice(1)]);
     if (cmd === 'git') return cmdGit(repo, args.slice(1));
+    if (cmd === 'distill') return cmdGit(repo, ['land', ...args.slice(1)]);
+    if (cmd === 'flasks' || cmd === 'wt') return cmdFlasks(repo, args.slice(1));
+    if (cmd === 'inbox') return cmdInbox(repo, args.slice(1));
+    if (cmd === 'atlas') return cmdAtlas(repo, args.slice(1));
+    if (cmd === 'fanout') return cmdFanout(repo, args.slice(1));
+    if (cmd === 'cooldowns') return cmdCooldowns(repo, args.slice(1));
+    if (cmd === 'telemetry') return cmdTelemetry(repo, args.slice(1));
+    if (cmd === 'wait') {
+      const td = requireTeam(repo);
+      if (!td) return;
+      const rest = args.slice(1);
+      const ids = (argVal(rest, '--ids') || '').split(',').map((s) => s.trim()).filter(Boolean);
+      const timeoutSec = Number(argVal(rest, '--timeout-sec')) || 600;
+      const res = waitForLiveWorkers(td, { workerIds: ids.length ? ids : null, timeoutMs: timeoutSec * 1000 });
+      console.log(JSON.stringify(res, null, 2));
+      if (!res.ok) process.exitCode = 1;
+      return;
+    }
     usage();
     process.exitCode = 1;
   } catch (e) {

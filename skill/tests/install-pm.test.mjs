@@ -13,6 +13,22 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const install = path.join(root, 'adapters', '_install.mjs');
 const skillSrc = path.join(root, 'skill');
 
+test('team rules returns PM guidance in a directory without a project', (t) => {
+  const project = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-rules-'));
+  t.after(() => fs.rmSync(project, { recursive: true, force: true }));
+  const cli = path.join(root, 'bin', 'team.mjs');
+  const r = spawnSync(process.execPath, [cli, 'rules', '--json'], { cwd: project, encoding: 'utf8' });
+  assert.equal(r.status, 0, r.stderr);
+  const rules = JSON.parse(r.stdout);
+  assert.deepEqual(rules, JSON.parse(fs.readFileSync(path.join(skillSrc, 'pm-rules.json'), 'utf8')));
+  assert.equal(rules.commands.status, 'team status --json');
+  assert.equal(rules.role.id, 'router');
+  assert.ok(rules.workflow.newGoal.every((step) => Object.hasOwn(rules.commands, step)));
+  assert.ok(rules.messages.taskReference);
+  assert.ok(rules.routerTitle.format);
+  assert.deepEqual(fs.readdirSync(project), []);
+});
+
 test('SKILL.md frontmatter is name pm with /pm trigger text', () => {
   const md = fs.readFileSync(path.join(skillSrc, 'SKILL.md'), 'utf8');
   assert.match(md, /^---\r?\nname:\s*pm\r?\n/m);
@@ -50,6 +66,12 @@ test('_install.mjs --skill pm links into host skills dir', () => {
   assert.ok(st.isSymbolicLink() || st.isDirectory());
   assert.ok(fs.existsSync(path.join(dest, 'SKILL.md')));
   assert.ok(fs.existsSync(path.join(dest, 'UNIVERSAL.md')));
+  const rules = spawnSync(process.execPath, [path.join(dest, 'scripts', 'team.mjs'), 'rules', '--json'], {
+    cwd: home,
+    encoding: 'utf8',
+  });
+  assert.equal(rules.status, 0, rules.stderr);
+  assert.equal(JSON.parse(rules.stdout).schemaVersion, 1);
   const update = spawnSync(process.execPath, [install, '--host', 'cursor', '--skill', 'pm'], {
     encoding: 'utf8',
     env: { ...process.env, HOME: home, USERPROFILE: home },

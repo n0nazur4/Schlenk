@@ -65,7 +65,8 @@ test('ticket dispatch: create+assign+PROMPT+handoff; Router must not implement',
       'w-taobao',
       '--host',
       'chatgpt',
-      '--dry-run',
+      '--mode',
+      'manual',
     ],
     env,
   );
@@ -76,10 +77,14 @@ test('ticket dispatch: create+assign+PROMPT+handoff; Router must not implement',
   assert.equal(j.action, 'ticket.dispatch');
   assert.equal(j.role, 'router');
   assert.equal(j.routerMustNotImplement, true);
+  assert.equal(j.mode, 'manual');
   assert.equal(j.ticket.id, 'T-001');
   assert.equal(j.ticket.status, 'assigned');
   assert.equal(j.ticket.assignment.workerId, 'w-taobao');
   assert.equal(j.ticket.assignment.sessionLabel, '淘宝选型');
+  assert.equal(j.ticket.assignment.mode, 'manual');
+  assert.equal(j.ticket.execution.mode, 'manual');
+  assert.equal(j.ticket.execution.host, 'chatgpt');
   assert.equal(j.worker.sessionLabel, '淘宝选型');
 
   assert.ok(j.worker.promptFile);
@@ -87,6 +92,7 @@ test('ticket dispatch: create+assign+PROMPT+handoff; Router must not implement',
   const prompt = fs.readFileSync(j.worker.promptFile, 'utf8');
   assert.match(prompt, /Worker|淘宝选型/);
   assert.match(prompt, /T-001/);
+  assert.match(prompt, /执行模式: manual/);
   assert.match(prompt, /禁止亲自执行|非 Router|Router\/\$pm 会话禁止/i);
 
   assert.ok(j.handoff?.handoffFile);
@@ -96,9 +102,9 @@ test('ticket dispatch: create+assign+PROMPT+handoff; Router must not implement',
   assert.match(handoffBody, /\$takeover/);
   assert.match(handoffBody, /ai-pet-handoff:/);
 
-  assert.match(j.humanNext, /请新开/);
-  assert.match(j.humanNext, /Worker/);
-  assert.match(j.humanNext, /禁止继续实现|只盯/);
+  assert.match(j.humanNext, /降级人工/);
+  assert.match(j.humanNext, /请在 chatgpt 新开同名 Worker 会话/);
+  assert.equal(j.spawn, false);
 
   // Router path must never claim self-execution steps
   const blob = JSON.stringify(j);
@@ -114,11 +120,11 @@ test('ticket dispatch: create+assign+PROMPT+handoff; Router must not implement',
   assert.ok(board.nodes.some((n) => n.id === 'w-taobao' && n.role === 'L3_executor'));
 });
 
-test('ticket dispatch --host codex also requires paste next-step', () => {
+test('ticket dispatch --host codex --mode manual also requires paste next-step', () => {
   const dir = fixture();
   const home = path.join(dir, 'home');
   fs.mkdirSync(home, { recursive: true });
-  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  const env = { ...process.env, HOME: home, USERPROFILE: home, TEAM_OPEN_DRY: '1' };
   assert.equal(run(dir, ['decide', 'set', '--codex-worker', 'vendor/exec-model'], env).status, 0);
 
   const r = run(
@@ -132,19 +138,23 @@ test('ticket dispatch --host codex also requires paste next-step', () => {
       '仿真Worker',
       '--host',
       'codex',
-      '--no-spawn',
+      '--mode',
+      'manual',
     ],
     env,
   );
   assert.equal(r.status, 0, r.stderr + r.stdout);
   const j = JSON.parse(r.stdout);
   assert.equal(j.routerMustNotImplement, true);
-  assert.match(j.humanNext, /请新开.*Worker|粘贴 PROMPT/s);
+  assert.equal(j.mode, 'manual');
+  assert.match(j.humanNext, /请在 codex 新开同名 Worker 会话/);
   assert.match(j.handoff.takeover, /\$takeover/);
-  assert.equal(j.launch?.reason, 'host_cannot_open_window');
+  // 合并后 proof.launch 按执行模式给出（manual 不开窗）；原 host_cannot_open_window 语义 = 不开窗
+  assert.equal(j.launch?.skipped, true);
   assert.equal(j.codex.fork_turns, 'none');
   assert.equal(j.codex.model, 'vendor/exec-model');
   assert.equal(j.codex.message, 'short-pack');
+  assert.equal(j.spawn, false);
 });
 
 test('Router acceptance: dispatch output never narrates self-implementation', () => {

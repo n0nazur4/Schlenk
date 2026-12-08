@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { loadTickets } from './router.mjs';
 import { clipOneLine, digestTicket } from './writeback.mjs';
+import { atomicWriteJson, withStoreLock } from './store-lock.mjs';
 
 export const DEFAULT_POLICY = Object.freeze({
   version: 1,
@@ -33,9 +34,7 @@ function readJson(file, fallback) {
 }
 
 function writeJson(file, data) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n', 'utf8');
-  return data;
+  return atomicWriteJson(file, data);
 }
 
 export function charterPath(td) {
@@ -242,8 +241,11 @@ export function nextDecisionId(td) {
 }
 
 export function appendDecision(td, item) {
-  const data = loadDecisions(td);
-  data.items.push(item);
-  saveDecisions(td, data);
-  return item;
+  return withStoreLock(td, 'decisions', () => {
+    const data = loadDecisions(td);
+    if (!item.id) item.id = `D-${String((data.items || []).length + 1).padStart(3, '0')}`;
+    data.items.push(item);
+    saveDecisions(td, data);
+    return item;
+  });
 }

@@ -5,10 +5,13 @@
  * The Router does not implement, and does not ingest worker logs or diffs.
  */
 import fs from 'node:fs';
+import { deliverableReadPath } from './aoci-context.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { bindModuleBranch } from './git-maint.mjs';
+import { resolveFlaskPath } from './flasks.mjs';
 import { dispatchTicket } from './ticket-dispatch.mjs';
 import { updateCodexModels } from './codex-models.mjs';
 import { PM_WORKER_REL, updateZcodeModels } from './zcode-models.mjs';
@@ -16,9 +19,12 @@ import {
   assignTicket,
   dismissSponsorAsk,
   enqueueSponsorAsk,
+  loadTickets,
   reopenTicket,
   reportTicket,
 } from './router.mjs';
+import { recordScore } from './host-scores.mjs';
+import { readTicketTokens } from './workers-view.mjs';
 import { assertOneLine, clipOneLine } from './writeback.mjs';
 import {
   appendDecision,
@@ -58,6 +64,27 @@ function bad(message) {
 
 function routerEnvelope(extra) {
   return { ok: true, role: 'router', routerMustNotImplement: true, ...extra };
+}
+
+function codexManagerTarget(sessionId) {
+  if (typeof sessionId !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(sessionId)) return null;
+  return { host: 'codex', sessionId: sessionId.toLowerCase() };
+}
+
+function managerRoutingTarget(value) {
+  return value?.host === 'codex' ? codexManagerTarget(value.sessionId) : null;
+}
+
+export function registerAcceptanceManager(td, { ticketId, sessionId = process.env.CODEX_THREAD_ID } = {}) {
+  if (!ticketId || !loadTickets(td).tickets.some((ticket) => ticket.id === ticketId)) {
+    bad(`没有工单 ${ticketId || '（请提供 --ticket）'}`);
+  }
+  const managerTarget = codexManagerTarget(sessionId);
+  if (!managerTarget) bad('请在管理员 Codex 会话执行，或用 --session 提供其会话 UUID');
+  const data = loadModules(td);
+  data.acceptanceManagers = { ...data.acceptanceManagers, [ticketId]: managerTarget };
+  saveModules(td, data);
+  return routerEnvelope({ action: 'decide.manager', ticketId, managerTarget });
 }
 
 function writeCharterMd(td, charter) {
@@ -303,10 +330,33 @@ export function dispatchModules(repo, td, opts = {}) {
   const data = loadModules(td);
   const live = data.modules.filter((m) => !m.canceled);
   if (!live.length) bad('没有可派的模块');
-  const ordered = topo(data.modules).filter((m) => !m.canceled);
+  const wantIds = (opts.ids || []).filter(Boolean);
+  if (wantIds.length) {
+    const known = new Set(live.map((m) => m.id));
+    const missing = wantIds.filter((id) => !known.has(id));
+    if (missing.length) bad(`--ids 里的模块不存在或已取消：${missing.join(', ')}`);
+  }
+  // 依赖门：默认只派依赖已全部 done/canceled 的模块；--force 解除。
+  const statusById = new Map(deriveModules(td).map((m) => [m.id, m.status]));
+  const byId = new Map(data.modules.map((m) => [m.id, m]));
+  const blocked = [];
+  const ordered = topo(data.modules).filter((m) => !m.canceled).filter((m) => {
+    if (wantIds.length && !wantIds.includes(m.id)) return false;
+    if (opts.force) return true;
+    const unmet = (m.deps || []).filter((depId) => {
+      const dep = byId.get(depId);
+      if (!dep || dep.canceled) return false;
+      const st = statusById.get(depId);
+      return st !== 'done' && st !== 'canceled';
+    });
+    if (unmet.length) { blocked.push({ moduleId: m.id, unmetDeps: unmet }); return false; }
+    return true;
+  });
   const dispatched = [];
+  const managerTarget = opts.dryRun ? null : codexManagerTarget(opts.managerSessionId);
+  const load = {};                       // --host auto：本批各宿主已分配数，并行打散
   for (const mod of ordered) {
-    const bound = bindModuleBranch(repo, mod);
+    const bound = opts.dryRun ? { branch: mod.branch || '' } : bindModuleBranch(repo, mod);
     if (mod.ticketId) {
       dispatched.push({
         moduleId: mod.id,
@@ -319,14 +369,26 @@ export function dispatchModules(repo, td, opts = {}) {
     const proof = dispatchTicket(repo, td, {
       title: mod.title,
       goal: clipOneLine(mod.deliverable || charter.goal, 200),
+      readPath: deliverableReadPath(mod.deliverable),
       worker: mod.workerId || `w-${mod.id}`,
       session: mod.title,
       host: opts.host || 'generic',
+      routerHost: opts.routerHost,
+      mode: opts.mode || (opts.launch ? 'headless' : 'auto'),
       parent: 'pm',
+      tier: opts.tier,
+      model: opts.model || '',
       dryRun: !!opts.dryRun,
-      spawn: opts.spawn !== false,
+      spawn: opts.spawn === true,
+      load,
+      quota: opts.quota,
+      codeRepo: opts.codeRepo,
     });
+    load[proof.host] = (load[proof.host] || 0) + 1;
     mod.ticketId = proof.ticket.id;
+    if (managerTarget) {
+      data.acceptanceManagers = { ...data.acceptanceManagers, [mod.ticketId]: managerTarget };
+    }
     mod.workerId = proof.worker.id;
     mod.sessionLabel = proof.worker.sessionLabel;
     dispatched.push({
@@ -336,13 +398,23 @@ export function dispatchModules(repo, td, opts = {}) {
       sessionLabel: proof.worker.sessionLabel,
       workerId: proof.worker.id,
       promptFile: proof.worker.promptFile,
+      briefFile: proof.worker.briefFile,
       humanNext: proof.humanNext,
+      host: proof.host,
+      mode: proof.mode,
+      model: proof.model?.id || '',
+      modeReason: proof.modeReason,
+      subagent: proof.subagent,
+      headless: proof.headless ? { ok: proof.headless.ok, cwd: proof.headless.cwd, log: proof.headless.log } : null,
+      routing: proof.routing ? proof.routing.reason : undefined,
     });
   }
-  saveModules(td, data);
+  if (!opts.dryRun) saveModules(td, data);
   return routerEnvelope({
     action: 'modules.dispatch',
     dispatched,
+    ...(blocked.length ? { blocked } : {}),
+    ...(wantIds.length ? { ids: wantIds } : {}),
   });
 }
 
@@ -491,34 +563,163 @@ export function decideRequest(td, opts = {}) {
   });
 }
 
-function criterionMet(repo, criterion, metFlags) {
+function criterionMet(repo, criterion, metFlags, extraRoots = []) {
   if (metFlags.some((m) => m && (criterion === m || criterion.includes(m) || m.includes(criterion)))) return true;
   const looksPath = /[\\/]|\.\w+$/.test(criterion);
   if (looksPath) {
+    const roots = [repo, ...extraRoots].filter(Boolean);
+    const existsInAny = (relPath) => roots.some((r) => fs.existsSync(path.join(r, relPath)));
     const rel = criterion.replace(/^\.\//, '');
-    if (fs.existsSync(path.join(repo, rel))) return true;
+    if (existsInAny(rel)) return true;
+    // 交付物常写成「路径 + 路径」或「路径（说明）」：逐个拆开，要求所有像路径的片段都存在（主仓或模块反应瓶工作树内）。
+    const parts = splitDeliverable(criterion);
+    if (parts.length > 1) {
+      const pathLike = parts.filter((p) => /[\\/]|\.\w+$/.test(p));
+      if (pathLike.length && pathLike.every((p) => existsInAny(p.replace(/^\.\//, '')))) return true;
+    }
   }
   return false;
+}
+
+/** 把「a.md + b/」「a.md、b.md」这类复合交付物拆成候选路径；纯说明文字不算路径。 */
+function splitDeliverable(value) {
+  return String(value || '')
+    .split(/\s*(?:\+|、|;|；|，|,)\s*/u)
+    .map((s) => s.replace(/（[^）]*）$|\([^)]*\)$/u, '').trim())
+    .filter(Boolean);
+}
+
+/** --score 1-5 手动覆盖验收评分；未给返回 null。 */
+function parseAcceptScore(raw) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 1 || n > 5) bad('--score 须为 1-5');
+  return n;
+}
+
+/** --fixups N 管理员补修次数；未给返回 0。 */
+function parseFixups(raw) {
+  if (raw === undefined || raw === null || raw === '') return 0;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0 || !Number.isInteger(n)) bad('--fixups 须为非负整数');
+  return n;
+}
+
+function ticketForAccept(td, mod, opts) {
+  const store = loadTickets(td);
+  const id = opts.ticketId || mod.ticketId;
+  if (id) return store.tickets.find((t) => t.id === id) || null;
+  // 模块没有 ticketId（如 ticket dispatch 直接建的工单）：按标题回退找最近一张在办的工单
+  const matches = store.tickets.filter((t) => (
+    t.title === mod.title && t.assignment && !['done', 'ended'].includes(t.status)
+  ));
+  return matches.at(-1) || null;
+}
+
+/**
+ * 记一次验收评分：宿主取工单当前宿主，类别按标题/目标关键词归类，
+ * 耗时取「派工 assignedAt → 最后一次回写」，token 取 Worker 日志（workers-view 同一套解析）。
+ */
+function scoreAccept(td, mod, ticket, opts, verdict) {
+  const host = String(opts.host || ticket?.assignment?.host || (ticket?.hostHistory || []).at(-1) || '').trim();
+  if (!host || host === 'generic') return { skipped: true, reason: '工单没有具体宿主记录' };
+  const task = `${ticket?.title || mod.title || ''} ${ticket?.goal || ''}`.trim();
+  const reports = ticket?.reports || [];
+  const writeback = [...reports].reverse().find((r) => ['ready', 'blocked', 'failed', 'done'].includes(r.kind))
+    || reports.at(-1);
+  const start = Date.parse(ticket?.assignment?.assignedAt || '');
+  const end = Date.parse(writeback?.at || '');
+  const durationMs = Number.isFinite(start) && Number.isFinite(end) && end >= start ? end - start : null;
+  let tokensUsed = null;
+  try {
+    tokensUsed = ticket ? readTicketTokens(td, ticket) : null;
+  } catch {
+    tokensUsed = null;
+  }
+  try {
+    return recordScore(td, {
+      host,
+      task,
+      verdict,
+      score: opts.score,
+      fixups: opts.fixups,
+      rerouted: (ticket?.hostHistory || []).length > 1,
+      durationMs,
+      tokensUsed,
+      ticketId: ticket?.id || null,
+      moduleId: mod.id,
+    });
+  } catch (e) {
+    return { skipped: true, reason: e.message };
+  }
+}
+
+function scoringSummary(s) {
+  if (!s || s.skipped) return { skipped: true, reason: s?.reason || '无评分' };
+  return {
+    host: s.entry.host,
+    category: s.category.id,
+    categoryLabel: s.category.label,
+    score: s.entry.score,
+    verdict: s.entry.verdict,
+    manual: s.entry.manual,
+    fixups: s.entry.fixups,
+    rerouted: s.entry.rerouted,
+    durationMs: s.entry.durationMs,
+    tokensUsed: s.entry.tokensUsed,
+    samples: s.history.n,
+    good: s.history.good,
+    smoothed: Math.round(s.smoothed * 100) / 100,
+  };
 }
 
 export function decideAccept(repo, td, opts = {}) {
   ensurePolicy(td);
   const policy = readPolicy(td);
+  parseAcceptScore(opts.score);
+  parseFixups(opts.fixups);
   const data = loadModules(td);
-  const mod = data.modules.find((m) => m.id === opts.moduleId || m.title === opts.moduleId);
+  let mod = data.modules.find((m) => m.id === opts.moduleId || m.title === opts.moduleId)
+    || (opts.ticketId && !opts.moduleId ? data.modules.find((m) => m.ticketId === opts.ticketId) : null);
+  // 直接派的工单（ticket dispatch）没有模块：按单号验收时自动登记一个模块，评分与看板照常
+  let ticketLevel = false;
+  if (!mod && opts.ticketId && !opts.moduleId) {
+    const t = loadTickets(td).tickets.find((x) => x.id === opts.ticketId);
+    if (!t) bad(`没有工单 ${opts.ticketId}`);
+    mod = { id: `m-${t.id}`, parentId: data.modules[0]?.parentId || 'goal', title: t.title,
+      deliverable: opts.deliverable || '', deps: [], status: 'for-review', ticketId: t.id,
+      workerId: t.assignment?.workerId || '' };
+    data.modules.push(mod);
+    saveModules(td, data);
+    ticketLevel = true;
+  } else if (mod && opts.ticketId && !opts.moduleId) {
+    ticketLevel = true;
+  }
   if (!mod) bad(`没有模块 ${opts.moduleId || ''}`);
+  const ticket = ticketForAccept(td, mod, opts);
+  const flaskRoots = [
+    ticket?.execution?.cwd,
+    ticket?.execution?.headless?.cwd,
+    ticket?.execution?.subagent?.cwd,
+    ticket?.launch?.cwd,
+    mod.workerId ? resolveFlaskPath(repo, mod.workerId).cwd : '',
+  ].filter(Boolean);
   const charter = loadCharter(td);
   const criteria = charter.acceptance || [];
   const met = (opts.met || []).map((m) => assertOneLine(m, 'met'));
   const missing = (opts.missing || []).map((m) => assertOneLine(m, 'missing'));
   const threshold = policy.acceptanceThreshold || 'all-criteria';
   let unmet = [];
-  if (threshold === 'deliverable-only') {
-    const label = mod.deliverable || '';
-    const ok = (label && criterionMet(repo, label, met.length ? met : [label])) || met.includes(label);
+  if (ticketLevel) {
+    // 工单级验收：以管理员给出的 --met 为准（工单目标本身就是验收条件）
+    unmet = met.length ? [] : ['未给出验收依据（--met）'];
+  } else if (threshold === 'deliverable-only') {
+    // --deliverable 是管理员当场指认的交付路径，优先于建模块时写的标签（标签可能是复合串或说明文字）
+    const label = opts.deliverable || mod.deliverable || '';
+    const ok = (label && criterionMet(repo, label, met.length ? met : [label], flaskRoots)) || met.includes(label);
     if (!ok) unmet = [label || '无交付物'];
   } else if (threshold === 'any-criterion') {
-    const any = criteria.some((c) => criterionMet(repo, c, met));
+    const any = criteria.some((c) => criterionMet(repo, c, met, flaskRoots));
     if (!any) unmet = criteria.length ? [criteria[0]] : ['无验收条目'];
   } else if (!criteria.length) {
     unmet = ['intake 没有验收条目'];
@@ -543,6 +744,8 @@ export function decideAccept(repo, td, opts = {}) {
     gaps.items.push(gap);
     saveGaps(td, gaps);
     const conclusion = assertOneLine(opts.conclusion || clipOneLine(`未达预期：${gapLine}`), 'conclusion');
+    const scoring = scoreAccept(td, mod, ticket, opts, 'gap');
+    const managerTarget = codexManagerTarget(opts.managerSessionId);
     const item = decisionShell(td, {
       type: 'accept',
       moduleId: mod.id,
@@ -552,6 +755,8 @@ export function decideAccept(repo, td, opts = {}) {
       gap: gapLine,
       deliverable,
       escalated: true,
+      ...(managerTarget ? { managerTarget } : {}),
+      scoring: scoringSummary(scoring),
     });
     gap.decisionId = item.id;
     saveGaps(td, gaps);
@@ -573,10 +778,12 @@ export function decideAccept(repo, td, opts = {}) {
       gap: gapLine,
       escalated: true,
       interrupt: 'accept-gap',
+      scoring: scoringSummary(scoring),
     });
   }
 
   const conclusion = assertOneLine(opts.conclusion || '验收达到预期', 'conclusion');
+  const scoring = scoreAccept(td, mod, ticket, opts, 'reached');
   const item = decisionShell(td, {
     type: 'accept',
     moduleId: mod.id,
@@ -586,6 +793,7 @@ export function decideAccept(repo, td, opts = {}) {
     gap: '',
     deliverable,
     escalated: false,
+    scoring: scoringSummary(scoring),
   });
   const gaps = loadGaps(td);
   let gapTouched = false;
@@ -615,6 +823,7 @@ export function decideAccept(repo, td, opts = {}) {
     deliverable,
     escalated: false,
     interrupt: null,
+    scoring: scoringSummary(scoring),
   });
 }
 
@@ -759,6 +968,7 @@ function interruptKey(queue) {
       id: p.id,
       summary: p.summary || '',
       interrupt: p.interrupt || '',
+      ...(p.managerTarget ? { managerTarget: p.managerTarget } : {}),
     }));
   rows.sort((a, b) => String(a.id).localeCompare(String(b.id)) || String(a.kind).localeCompare(String(b.kind)));
   return JSON.stringify(rows);
@@ -781,13 +991,29 @@ function writeSponsorFile(repo, td, kind, body, seq) {
     const home = process.env.HOME || process.env.USERPROFILE || os.homedir();
     const cache = path.join(home, '.handoff', 'cache');
     fs.mkdirSync(cache, { recursive: true });
-    handoffFile = path.join(cache, `HANDOFF-${localName}`);
+    const repoKey = createHash('sha256').update(path.resolve(repo)).digest('hex').slice(0, 16);
+    handoffFile = path.join(cache, `HANDOFF-SPONSOR-${repoKey}-${kind}-${seq}.md`);
     fs.writeFileSync(handoffFile, body, 'utf8');
     const latest = path.join(home, '.handoff', 'latest.txt');
     fs.mkdirSync(path.dirname(latest), { recursive: true });
     fs.appendFileSync(latest, `${handoffFile}\n`, 'utf8');
   }
   return { local, handoffFile };
+}
+
+function sponsorEvents(kind, rows) {
+  const groups = new Map();
+  for (const row of rows) {
+    const key = row.managerTarget?.sessionId || '';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  return [...groups.values()].map((group) => ({
+    kind,
+    lines: group.map((row) => row.line),
+    managerTarget: group[0].managerTarget,
+    ticketId: group.length === 1 ? group[0].ticketId : null,
+  }));
 }
 
 /**
@@ -797,29 +1023,59 @@ function writeSponsorFile(repo, td, kind, body, seq) {
 export function syncSponsorHandoff(repo, td, snap) {
   const prev = readCursor(td);
   const events = [];
-  const qk = interruptKey(snap.personQueue);
-  const queueNonEmpty = (snap.personQueue || []).some((p) => p.source !== 'engage');
-  if (queueNonEmpty && (!prev || qk !== prev.interruptKey)) {
-    const lines = (snap.personQueue || [])
-      .filter((p) => p.source !== 'engage')
-      .slice(0, 8)
-      .map((p) => `- ${p.interrupt || p.kind}: ${clipOneLine(p.summary || p.question || p.id)}`);
-    events.push({ kind: 'sponsor-gate', lines });
+  const managers = loadModules(td).acceptanceManagers || {};
+  let gateQueue = (snap.personQueue || []).filter((p) => p.source !== 'engage');
+  if (gateQueue.some((p) => p.interrupt === 'accept-gap')) {
+    const decisions = new Map((loadDecisions(td).items || []).map((item) => [item.id, item]));
+    gateQueue = gateQueue.map((p) => {
+      if (p.interrupt !== 'accept-gap') return p;
+      const decision = decisions.get(p.id);
+      if (decision?.type !== 'accept' || decision.verdict !== 'gap') return p;
+      const ticketId = decision.ticketId;
+      const managerTarget = managerRoutingTarget(decision.managerTarget) || managerRoutingTarget(managers[ticketId]);
+      return { ...p, managerTarget };
+    });
+  }
+  const qk = interruptKey(gateQueue);
+  if (gateQueue.length && (!prev || qk !== prev.interruptKey)) {
+    events.push(...sponsorEvents('sponsor-gate', gateQueue.slice(0, 8).map((p) => ({
+      line: `- ${p.interrupt || p.kind}: ${clipOneLine(p.summary || p.question || p.id)}`,
+      managerTarget: p.managerTarget,
+      ticketId: p.interrupt === 'accept-gap' && /^T-\d+$/.test(p.ticketId || '') ? p.ticketId : null,
+    }))));
   }
   const seen = prev?.moduleStatus || {};
+  const reviewTargets = {};
   const ready = [];
   for (const m of snap.modules || []) {
     const before = Object.prototype.hasOwnProperty.call(seen, m.id) ? seen[m.id] : null;
-    if ((m.status === 'for-review' || m.status === 'done') && before !== m.status) {
-      ready.push(m);
+    const inReview = m.status === 'for-review';
+    const managerTarget = inReview ? managerRoutingTarget(managers[m.ticketId]) : null;
+    if (managerTarget) reviewTargets[m.id] = managerTarget.sessionId;
+    const changedTarget = managerTarget && prev?.reviewTargets?.[m.id] !== managerTarget.sessionId;
+    if ((inReview || m.status === 'done') && (before !== m.status || changedTarget)) {
+      ready.push({
+        line: `- ${m.id} ${m.status} ${clipOneLine(m.deliverable || m.title)}`,
+        managerTarget,
+        ticketId: inReview ? m.ticketId : null,
+      });
     }
   }
-  if (ready.length) {
-    events.push({
-      kind: 'deliverable-ready',
-      lines: ready.map((m) => `- ${m.id} ${m.status} ${clipOneLine(m.deliverable || m.title)}`),
-    });
+  const moduleTickets = new Set((snap.modules || []).map((m) => m.ticketId));
+  for (const row of snap.writebacks || []) {
+    if (row.stage !== 'for-review' || moduleTickets.has(row.ticketId)) continue;
+    const managerTarget = managerRoutingTarget(managers[row.ticketId]);
+    if (!managerTarget) continue;
+    reviewTargets[row.ticketId] = managerTarget.sessionId;
+    if (prev?.reviewTargets?.[row.ticketId] !== managerTarget.sessionId) {
+      ready.push({
+        line: `- ${row.ticketId} for-review ${clipOneLine(row.deliverable || row.conclusion)}`,
+        managerTarget,
+        ticketId: row.ticketId,
+      });
+    }
   }
+  events.push(...sponsorEvents('deliverable-ready', ready));
   const returned = [];
   const prevRet = prev?.returnedAt || {};
   for (const e of snap.engagements || []) {
@@ -835,6 +1091,7 @@ export function syncSponsorHandoff(repo, td, snap) {
   const nextCursor = {
     interruptKey: qk,
     moduleStatus: Object.fromEntries((snap.modules || []).map((m) => [m.id, m.status])),
+    reviewTargets,
     returnedAt: Object.fromEntries((snap.engagements || []).filter((e) => e.returnedAt).map((e) => [e.id, e.returnedAt])),
     seq: prev?.seq || 0,
   };
@@ -842,6 +1099,8 @@ export function syncSponsorHandoff(repo, td, snap) {
   for (const ev of events) {
     nextCursor.seq += 1;
     const meta = { host: 'sponsor', kind: ev.kind, repo: path.resolve(repo) };
+    if (ev.managerTarget) meta.managerTarget = ev.managerTarget;
+    if (ev.ticketId) meta.ticketId = ev.ticketId;
     const body = [
       `# HANDOFF — ${ev.kind}`,
       `<!-- ai-pet-handoff:${JSON.stringify(meta)} -->`,

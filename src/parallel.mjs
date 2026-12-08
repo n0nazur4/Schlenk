@@ -8,13 +8,14 @@ import { spawnSync } from 'node:child_process';
 import { loadBoard, saveBoard, setState } from './board.mjs';
 import { acquire, release, loadLeases } from './lease.mjs';
 import { writeSessionsManifest } from './sessions-from-board.mjs';
+import { resolveFlasksRoot, toAsciiFlaskId } from './flasks.mjs';
 
 function git(repo, args) {
   return spawnSync('git', ['-C', repo, ...args], { encoding: 'utf8', windowsHide: true });
 }
 
 function safeSlug(id) {
-  return String(id).replace(/[^a-zA-Z0-9._-]+/g, '-');
+  return toAsciiFlaskId(id);
 }
 
 /**
@@ -63,9 +64,7 @@ export function planParallel(teamDir) {
 export function arrangeParallel(repo, teamDir, opts = {}) {
   const board = loadBoard(teamDir);
   const useWorktree = opts.useWorktree !== false;
-  const baseDir =
-    opts.baseDir ||
-    path.join(path.dirname(repo), `${path.basename(repo)}.team-worktrees`);
+  const baseDir = opts.baseDir || resolveFlasksRoot(repo);
   fs.mkdirSync(baseDir, { recursive: true });
 
   let nodes = board.nodes.filter(

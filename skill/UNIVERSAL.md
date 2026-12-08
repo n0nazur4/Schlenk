@@ -66,6 +66,12 @@ team ticket dispatch --title "淘宝选型" --goal "…" --session "淘宝选型
 - 派工那一次 takeover 是开会话，不是进度心跳。之后禁止用进度轮询刷桌宠。
 - 实现只发生在命名 Worker 会话。本会话派工前后都不实现、不改代码、不自己跑任务。回复里不要粘贴整份 `status --json`。
 
+### 派工 JSON 的代码背景
+
+派工工作包会指向结构化 JSON。优先读取原生图谱 `.team/atlas.jsonl`（由 `slk atlas scan` 零成本建立静态依赖与导出骨架，随 Worker `ticket report --atlas` 与 `slk distill` 增量补全职责/不变量），缺失时自动回退兼容仓库内既有的 `aoci.txt`；JSON 的可选 `codeContext` 会附上范围内文件、直接依赖及含不变量的下游受影响文件的职责、入口与约束，并用实时 `stale` 标记提醒是否过期。直接派工可用 `team ticket dispatch --paths src/main.mjs,lib/**` 声明写集。模块派工可用 `team modules plan --deliverable src/main.mjs` 指定单个现有仓库相对文件作为只读入口。
+
+Worker 在 JSON 指定的工作树中对照源码复核 `codeContext`（`stale: true` 或 `skeleton: true` 时以工作树源码为准），交单时可通过 `--atlas "路径::职责::不变量"` 顺手刷新图谱。写权限以写集及有效租约为准。`slk distill` 合入后若产出 `atlas.invariantAlerts` 或 `atlas.semanticDrift` 提示，由主管理员核对并通过 `slk atlas set` 更新或补派收尾工单（除非构成 `goal-conflict`，不打断赞助人）。
+
 ### 任务板
 
 `team status --json` 的 `modules[]` 是子任务，`board.parent` 是目标。状态只用：

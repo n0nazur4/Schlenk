@@ -78,7 +78,13 @@ function dispatch(host) {
 function normalize(prompt) {
   return prompt
     .replace(/^- Host:.*$/m, '- Host: HOST')
-    .replace(/^- 派工时间:.*$/m, '- 派工时间: TIME');
+    .replace(/^- 派工时间:.*$/m, '- 派工时间: TIME')
+    // 合入路由后工作包多了模式/模型/理由与 brief 路径：按宿主与临时目录不同，只比规则与禁令
+    .replace(/^- 执行模式:.*$/m, '- 执行模式: MODE')
+    .replace(/^- 模型:.*$/m, '- 模型: MODEL')
+    .replace(/^- 模式理由:.*$/m, '- 模式理由: REASON')
+    .replace(/^- 派工理由:.*$/m, '- 派工理由: ROUTING')
+    .replace(/^先读取结构化工单 JSON：.*$/m, '先读取结构化工单 JSON：BRIEF');
 }
 
 function walkMjs(dir, acc = []) {

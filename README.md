@@ -1,132 +1,90 @@
-# project-team-pm
+# Schlenk（施兰克多 Agent 控制面）
 
-跨工具项目管理 CLI 和 `pm` 技能。需要 Node.js 20 或更新版本。
+跨 Harness 多智能体协作控制面（原 `project-team-pm`）。需要 Node.js 20 或更新版本。
 
-赞助人 → 项目经理(L1) → 能力线(L2) → 执行(L3)。真相在 `.team/` 状态机；路径租约先于并行目录。
+> **化学意象**：像合成化学实验室里的 **Schlenk Line（施兰克双排管）** 一样——一根控制总管同时挂载多个独立的**反应瓶工作树（`.flasks/`）**，通过**惰性气体保护（路径排他租约 `lease`）**让异构宿主（Codex、Cursor、Claude Code、Antigravity、Zcode、DSH）并行编码而绝不串气污染；按各渠道余量与配速比循环榨取算力，满液自动**虹吸换届（`siphon` / `router handoff`）**，反应完成过门禁**精馏合入（`distill` / `git land`）**并自动抽真空回收反应瓶。
 
-## 一句话入口（装好后）
+---
 
-```text
-/pm 接管这个项目：<目标或仓路径>
+## 快速开始
+
+CLI 同时提供 **`schlenk`**、短命令 **`slk`**，并 100% 向后兼容 **`team`**（无缝对接 **ToolPerch**）：
+
+```powershell
+# 安装技能到全部已知宿主（Cursor / Codex / Claude / Antigravity / Zcode / DSH）
+npm run install:pm
+# 或仅安装到 Antigravity
+node adapters/_install.mjs --host antigravity --skill pm
 ```
 
-装好 `pm` skill 后，对任何已接入的 AI 说上面这句即可接管，不必再粘长说明。
+- Codex CLI 输入 `$pm 接管这个项目：<目标或路径>`；桌面选 `@pm`。
+- Antigravity、Cursor、Claude、DSH、Zcode 输入 `/pm 接管这个项目：<目标或路径>`。
+
+```bash
+slk init
+slk intake --goal "做一个 demo" --accept "单测全绿"
+slk decide feasibility --verdict do --reason "范围清晰"
+slk scan
+slk modules plan --title "核心模块" --deliverable "src/index.mjs"
+slk confirm
+slk modules dispatch --mode auto --host auto
+```
+
+---
+
+## v0.4 核心特性
+
+### 1. 集中式反应瓶（`.flasks`）与自动抽真空 GC
+- 所有项目的工作树不再作为 `<repo>.wt` 或 `<repo>.team-worktrees` 散落在活跃项目同级目录：
+  - `Active\` 下的项目默认统一收纳到上层 `.flasks/<项目名>/<反应瓶ID>`（可通过 `SCHLENK_FLASKS_DIR` 覆盖）；
+  - 自动溯源主仓 `--git-common-dir`，在反应瓶内误跑派工也不会套娃；
+  - 中文模块名自动映射为纯 ASCII 分支与目录名，彻底告别八进制转义乱码。
+- **自动回收与存量清理**：
+  - `slk distill --module <id>`（同 `team git land`）直接在已挂载的反应瓶内跑门禁，合入主干后自动卸载干净工作树并释放路径租约；
+  - `slk flasks list` 查看所有挂载反应瓶（含历史 `.wt` / `.team-worktrees`）；
+  - `slk flasks prune [--dry-run]` 安全清理已合入且无脏改动的历史工作树。
+
+### 2. 防冲刷审批屏障与合并回调收件箱（`slk inbox`）
+- 当存在待赞助人拍板的事项（`plan-confirm` / `decision-escalation` / `accept-gap`）时，自动激活**审批屏障（Pending-Ask Barrier）**：
+  - 待拍板事项置顶锁定，后台子 Agent 陆续发回的完工报告静默缓冲至 `.team/inbox.json`（同一工单多次状态原位合并），绝不冲走主会话里的审批问题；
+  - `slk inbox peek` 查看屏障与缓冲摘要，`slk inbox drain` 在解除屏障或空闲时单批合并消费。
+
+### 3. 进程级看门狗（Watchdog）与实时心跳流（`live-workers.json`）
+- 后台监管器旁路嗅探宿主输出流（兼容 Codex JSONL、Claude `stream-json` 与通用文本），实时更新 `.team/runs/live-workers.json`（阶段 `phase`、当前动作 `lastAction`、Token 消耗与 PID），毫秒级存活探测替代慢速全进程扫描。
+- 若 Worker 崩溃或漏跑 `ticket report` 即退出，看门狗自动补写 `failed` / `blocked` 兜底报告（命中 `403`/限额自动标记待改派），消灭永久挂起的僵尸单。
+
+### 4. 三维路由硬门禁（Model × Harness × 时序配速）
+- **硬能力一票否决**：带测试/运行验证需求的任务自动剔除 `canRun: false` 的纯编辑宿主；
+- **管理员保底水位**：`routerHost` 窗口余量 $\le 15\%$ 时停止外派普通 Worker，保护管理员会话不断粮；
+- **临期额度套利**：距离窗口重置 $\le 60$ 分钟且余量充裕时自动拉高优先级优先榨干。
+
+---
+
+## ToolPerch（ai-pet）兼容对接
+
+`Schlenk` 完整保留 `bin/team.mjs`、`skill/scripts/team.mjs`、`src/board.mjs`、`team status --json` 与 `team ticket list` 契约，可随时通过 `TEAM_PM_CLI` / `TEAM_PM_SRC` 或目录 Junction 无缝切换。
 
 ## 安装发行包
 
-从 [GitHub Releases](https://github.com/akane-503/project-team-pm/releases) 下载 `project-team-pm-0.3.1.tgz` 和 `SHA256SUMS.txt`。核对校验值后安装。
+从 [GitHub Releases](https://github.com/akane-503/project-team-pm/releases) 下载 `schlenk-0.5.0.tgz` 和 `SHA256SUMS.txt`。核对校验值后安装。
 
 ```powershell
-Get-FileHash .\project-team-pm-0.3.1.tgz -Algorithm SHA256
-npm install --global .\project-team-pm-0.3.1.tgz
-$pmRoot = Join-Path (npm root --global) 'project-team-pm'
-node (Join-Path $pmRoot 'adapters/_install.mjs') --host codex --skill pm
+Get-FileHash .\schlenk-0.5.0.tgz -Algorithm SHA256
+npm install --global .\schlenk-0.5.0.tgz
+node "$(npm root -g)/schlenk/adapters/_install.mjs" --host <codex|cursor|dsh|claude-code|zcode|antigravity> --skill pm
 ```
 
-其他宿主可将 `codex` 改成 `cursor`、`dsh`、`claude-code` 或 `zcode`。如果目标 `pm` 已经是普通目录，先备份，再运行技能安装命令。按项目使用 CLI 时，从该项目目录运行以下命令。
-
-```bash
-team init
-team plan "做一个 demo"
-team confirm
-team status --json
-```
-
-## 源码开发
-
-```bash
-npm run install:pm           # 把 skill/ 链到 Cursor / Codex / DSH / Claude / Zcode 的 skills 目录（名 pm）
-node bin/team.mjs init
-node bin/team.mjs plan "做一个 demo"
-node bin/team.mjs confirm
-node bin/team.mjs status --json
-npm test
-```
-
-### 安装 pm skill
-
-```bash
-npm run install:pm
-# 等价
-node adapters/_install.mjs --skill pm
-# 单宿主
-node adapters/_install.mjs --host cursor --skill pm
-```
-
-技能安装器会把所选宿主的 `pm` 技能目录链接到当前安装的 `skill/`。
-
-| 宿主 | skills 路径 |
-|---|---|
-| Cursor Agent Skills | `~/.cursor/skills/pm` → 仓内 `skill/` |
-| Codex | `~/.codex/skills/pm` |
-| DSH | `~/.dsh/skills/pm` |
-| Claude Code | `~/.claude/skills/pm` |
-| Zcode | `~/.zcode/skills/pm` |
-| 通用 | 把仓内 `skill/` 目录 junction/symlink 到该工具的 skills 路径，文件夹名用 `pm` |
-
-旧入口仍可用：
-
-```powershell
-npm run install:dsh          # DSH skill junction
-powershell -File adapters/cursor/install-cursor.ps1
-```
-
-## 主路径
-
-**Ticket Router 为主**（`$pm`/`/pm` 默认 Router；`team ticket dispatch` 一键 create+assign+物化 Worker；`ask-sponsor`）；board 为组织与租约底盘。外包走 `engage` + ai-pet 文件 IPC。Router 禁止亲自实现。
-
-## Phase F：工作包 / 物化（非「真子会话」）
-
-DSH **没有**「按标题创建子会话」CLI。`sessions open` = 物化工作包 + 尽量拉宿主窗口。
-
-```powershell
-node bin/team.mjs sessions open --host both          # 物化 packs + 拉 DSH/WT/Cursor
-node bin/team.mjs sessions open --dry-run            # 只物化
-node bin/team.mjs run --once --spawn --host dsh      # claim 后按节点开窗
-# DSH 路径：$env:TEAM_DSH_EXE = 'C:\path\to\DSH NEXT.exe'
-# 测试 / CI：$env:TEAM_OPEN_DRY=1
-```
-
-细节：`adapters/dsh/README.md` · `skill/SKILL.md`
-
-## ToolPerch（ai-pet）对接
-
-PM 可单独运行。启用 ToolPerch 的 PM 对接时，请将 `TEAM_PM_CLI` 设为已安装的 `bin/team.mjs` 绝对路径，并从已设置此环境变量的环境启动 ToolPerch。Windows 默认全局 npm 目录安装通常可自动识别。
-
-```powershell
-$pmRoot = Join-Path (npm root --global) 'project-team-pm'
-$env:TEAM_PM_CLI = Join-Path $pmRoot 'bin/team.mjs'
-```
-
-项目状态接口是 `team status --json` 和 `team ticket list`。交接桥可将交接包写给桌宠。
-
-```bash
-node bin/team.mjs handoff --live --to aipet --file <path>
-# 写入 ~/.handoff/latest.txt；桌宠需含 Phase F handoff-external（见下方）
-```
-
-## 布局
-
-```text
-src/                   board / lease / gate / status-json / engage / run-loop / spawn-hosts
-bin/team.mjs           → skill/scripts/team.mjs
-skill/                 DSH skill + 测试
-adapters/dsh/          install · sync-sessions · open-sessions
-adapters/cursor/       薄 INSTALL/SKILL
-adapters/aipet/        handoff --live
-scripts/               smoke:*
-```
+安装后可用 `schlenk` / `slk` / `team`。ToolPerch 可将 `TEAM_PM_CLI` 指向已安装的 `bin/team.mjs`。
 
 ## 生成发行包
 
-从干净的 Git 工作树运行 `npm test`，再运行 `npm pack --pack-destination <输出目录>`，为生成的 tarball 记录 SHA256。旧版归档在 `archive/v1-2026-11-05`。
+从干净的 Git 工作树运行 `npm test`，再运行 `npm pack --pack-destination <输出目录>`，为生成的 tarball 记录 SHA256。发行仓址见 `package.json` → `repository.url`（`akane-503/project-team-pm`）。包保持 `private: true`，只通过 GitHub Release 分发，不执行 npm registry publish。
 
-## 测试 / smoke
+## 测试与冒烟验证
 
 ```bash
-npm test                 # skill/tests
+npm test
 npm run smoke:run
 npm run smoke:parallel
 npm run smoke:engage
-npm run smoke:pintu
 ```

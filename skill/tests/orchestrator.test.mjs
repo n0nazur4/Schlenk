@@ -9,6 +9,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { buildStatusBrief, renderStatusBrief } from '../../src/status-brief.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const cli = path.join(root, 'skill', 'scripts', 'team.mjs');
@@ -123,6 +124,11 @@ test('three sponsor interrupts only; under-line requests stay with the admin', (
   const waiting = json(dir, ['status', '--json']);
   assert.ok(waiting.personQueue.some((p) => p.interrupt === 'plan-confirm'));
   assert.equal(waiting.personQueue.filter((p) => p.source !== 'engage').length, 1);
+  const brief = json(dir, ['status', '--brief', '--json']);
+  assert.equal(brief.progress.queued, 1);
+  assert.equal(brief.attention.decisions.items[0].kind, 'plan-confirm');
+  assert.doesNotMatch(JSON.stringify(brief), /personQueue|longform|writebacks/);
+  assert.match(run(dir, ['status', '--brief']).stdout, /待你处理 · 交付切片 · 确认一次计划/);
 
   const dont = json(dir, ['decide', 'feasibility', '--verdict', 'dont', '--reason', '先不做']);
   assert.equal(dont.verdict, 'dont');
@@ -160,6 +166,33 @@ test('three sponsor interrupts only; under-line requests stay with the admin', (
   assert.equal(policy.acceptanceThreshold, 'all-criteria');
 });
 
+test('brief counts linked work once and bounds the list of urgent items', () => {
+  const tickets = Array.from({ length: 6 }, (_, i) => ({
+    id: 'T-' + i,
+    title: '工单 ' + i,
+    status: 'blocked',
+  }));
+  const brief = buildStatusBrief({
+    repo: { name: 'Fixture' },
+    board: { parent: { title: '交付 PM' } },
+    modules: [{ id: 'm-a', ticketId: 'T-0', title: '模块甲', status: 'in-progress', gap: '缺验收材料' }],
+    writebacks: [{ ticketId: 'T-1', stage: 'in-progress', gap: '缺权限' }],
+    personQueue: [
+      { id: 'D-1', ticketId: 'T-1', waitingOn: 'sponsor', kind: 'decision-escalation', question: '确认范围' },
+      { id: 'E-1', title: '待交回', waitingOn: 'vendor' },
+      { id: 'E-2', title: '交回测试', waitingOn: 'sponsor-in', kind: 'engage-returned' },
+    ],
+  }, tickets);
+  assert.equal(brief.progress['in-progress'], 6);
+  assert.equal(brief.attention.blocked.remaining, 2);
+  assert.equal(brief.attention.decisions.items[0].title, '工单 1');
+  assert.equal(brief.attention.returned.items[0].title, '交回测试');
+  const text = renderStatusBrief(brief);
+  assert.match(text, /阻塞 · 模块甲 · 缺验收材料/);
+  assert.match(text, /阻塞另有 2 项/);
+  assert.doesNotMatch(text, /T-1|待交回/);
+});
+
 test('dispatch one worker per module; accept gap bounces, reached packs; parent waits', () => {
   const dir = fixture();
   const env = homeEnv(dir);
@@ -170,9 +203,10 @@ test('dispatch one worker per module; accept gap bounces, reached packs; parent 
   json(dir, ['modules', 'plan', '--title', '甲', '--deliverable', 'src/a.mjs'], env);
   json(dir, ['modules', 'plan', '--title', '乙', '--deliverable', 'src/b.mjs', '--deps', '甲'], env);
   assert.equal(run(dir, ['confirm'], env).status, 0);
-  const dispatched = json(dir, ['modules', 'dispatch', '--host', 'chatgpt', '--dry-run'], env);
+  const dispatched = json(dir, ['modules', 'dispatch', '--host', 'chatgpt', '--mode', 'manual', '--force'], env);
   assert.equal(dispatched.routerMustNotImplement, true);
   assert.equal(dispatched.dispatched.length, 2);
+  assert.equal(dispatched.dispatched[0].mode, 'manual');
   assert.equal(dispatched.dispatched[0].sessionLabel, '甲');
   assert.equal(dispatched.dispatched[1].sessionLabel, '乙');
   assert.notEqual(dispatched.dispatched[0].workerId, dispatched.dispatched[1].workerId);

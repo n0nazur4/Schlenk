@@ -6,7 +6,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DEFAULT_GATE, loadQueue, runGate } from './gate.mjs';
-import { loadLeases, pathCovered, pruneExpired } from './lease.mjs';
+import { loadLeases, pathCovered, pruneExpired, release } from './lease.mjs';
+import { listFlasks, toAsciiFlaskId, vacuumLandedBranch } from './flasks.mjs';
+import { syncAtlasOnLand } from './atlas.mjs';
+import { inspectTestTampering } from './anti-tamper.mjs';
+import { loadBoard } from './board.mjs';
+import { recordTelemetry } from './telemetry.mjs';
 import {
   appendDecision,
   loadDecisions,
@@ -14,7 +19,7 @@ import {
   nextDecisionId,
   saveModules,
 } from './pm-files.mjs';
-import { enqueueSponsorAsk, reopenTicket } from './router.mjs';
+import { enqueueSponsorAsk, loadTickets, reopenTicket } from './router.mjs';
 import { assertOneLine, clipOneLine } from './writeback.mjs';
 
 /** ahead + behind above this is too far from main for an automatic land. */
@@ -55,7 +60,7 @@ function workPaths(repo) {
   for (const line of String(r.stdout || '').split('\n')) {
     if (line.length < 4) continue;
     const p = porcelainPath(line);
-    if (!p || p === '.team' || p.startsWith('.team/')) continue;
+    if (!p || p === '.team' || p.startsWith('.team/') || p.startsWith('.v2c/') || p.startsWith('.video_agent/')) continue;
     out.push(p);
   }
   return out;
@@ -101,11 +106,7 @@ export function gitStatus(repo) {
 }
 
 export function branchNameFor(moduleId) {
-  const slug = String(moduleId || 'module')
-    .replace(/[<>:"\\|?*\u0000-\u001f\s]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 60);
-  return `team/${slug || 'module'}`;
+  return `team/${toAsciiFlaskId(moduleId || 'module')}`;
 }
 
 /** Record the module branch, and create it when HEAD exists. */
@@ -289,7 +290,26 @@ export function gitLand(repo, td, opts = {}) {
     });
   }
 
-  const source = mod.branch || branchNameFor(mod.id);
+  const primaryBranch = mod.branch || branchNameFor(mod.id);
+  const linkedTicket = mod.ticketId ? (loadTickets(td).tickets || []).find((t) => t.id === mod.ticketId) : null;
+  const activeWorkerId = linkedTicket?.assignment?.workerId || mod.workerId || '';
+  const workerBranch = linkedTicket?.execution?.headless?.branch
+    || linkedTicket?.execution?.subagent?.branch
+    || (activeWorkerId ? branchNameFor(activeWorkerId) : '');
+  const allFlasks = isRepo(repo) ? (listFlasks(repo).flasks || []) : [];
+  // Prefer `workerBranch` (`team/w-<mod>`) when a real flask worktree is attached to it
+  // or when the worker committed onto `team/w-<mod>` ahead of `team/<mod>`.
+  let source = primaryBranch;
+  if (workerBranch && workerBranch !== primaryBranch && isRepo(repo)) {
+    const workerRefExists = git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${workerBranch}`]).status === 0;
+    const workerHasFlask = allFlasks.some((f) => f.branch === workerBranch && f.exists);
+    const workerAhead = workerRefExists && git(repo, ['rev-parse', '--verify', '--quiet', `refs/heads/${primaryBranch}`]).status === 0
+      ? Number(git(repo, ['rev-list', '--count', `${primaryBranch}..${workerBranch}`]).stdout.trim()) > 0
+      : workerRefExists;
+    if (workerHasFlask || workerAhead) {
+      source = workerBranch;
+    }
+  }
   const target = opts.into || 'main';
   const limit = Number.isFinite(Number(opts.maxDiverge)) ? Number(opts.maxDiverge) : DIVERGE_LIMIT;
   const counts = isRepo(repo) ? aheadBehind(repo, target, source) : null;
@@ -307,7 +327,19 @@ export function gitLand(repo, td, opts = {}) {
     return hold(td, mod, { refused: 'no-target', reason: `没有目标分支 ${target}`, bounce: false });
   }
 
-  if (currentBranch(repo) !== source) {
+  // Check whether `source` is currently checked out in an attached flask worktree.
+  // Git forbids `git checkout <source>` in the main repo while a worktree holds `<source>`,
+  // so when a flask exists we validate cleanliness & run the gate directly inside the flask!
+  const attachedFlask = listFlasks(repo).flasks?.find((f) => f.branch === source && f.exists) || null;
+  if (attachedFlask && attachedFlask.dirty) {
+    const reason = clipOneLine(`反应瓶工作树仍有 ${attachedFlask.dirtyCount} 个未提交文件`);
+    return hold(td, mod, { refused: 'dirty', reason, bounce: !!opts.bounce });
+  }
+
+  let gateRepo = repo;
+  if (attachedFlask) {
+    gateRepo = attachedFlask.path;
+  } else if (currentBranch(repo) !== source) {
     const co = git(repo, ['checkout', source]);
     if (co.status !== 0) {
       return hold(td, mod, { refused: 'no-branch', reason: `无法切到 ${source}`, bounce: !!opts.bounce });
@@ -317,7 +349,7 @@ export function gitLand(repo, td, opts = {}) {
   const gateCmd = resolveGate(td, opts.gate);
   let item;
   try {
-    item = runGate(td, repo, mod.id, gateCmd);
+    item = runGate(td, gateRepo, mod.id, gateCmd);
   } catch (e) {
     if (e.code === 'QUEUE_BUSY') {
       return hold(td, mod, { refused: 'gate-busy', reason: '已有 gate 在排队', bounce: false });
@@ -338,6 +370,7 @@ export function gitLand(repo, td, opts = {}) {
     opts.message || `land ${mod.id}: ${accept.conclusion || '验收达到预期'}`,
     'message',
   );
+  const preSha = String(git(repo, ['rev-parse', target]).stdout || '').trim();
   const merged = mergeBranch(repo, source, target, message);
   if (!merged.ok) {
     return hold(td, mod, {
@@ -349,6 +382,53 @@ export function gitLand(repo, td, opts = {}) {
   }
   mod.branch = source;
   saveModules(td, data);
+
+  let changedPaths = [];
+  if (preSha && merged.sha) {
+    const diffRes = git(repo, ['diff', '--name-only', `${preSha}..${merged.sha}`]);
+    if (diffRes.status === 0 && diffRes.stdout) {
+      changedPaths = String(diffRes.stdout)
+        .split(/\r?\n/u)
+        .map((s) => s.trim().replaceAll('\\', '/'))
+        .filter((p) => p && p !== '.team' && !p.startsWith('.team/'));
+    }
+  }
+  const atlas = syncAtlasOnLand(repo, td, {
+    changedPaths,
+    notes: linkedTicket?.atlasNotes || [],
+  });
+  const workerWriteSet = linkedTicket?.assignment?.workerId
+    ? (loadBoard(td).nodes.find((n) => n.id === linkedTicket.assignment.workerId)?.writeSet || [])
+    : [];
+  const tamperAlerts = (preSha && merged.sha)
+    ? inspectTestTampering(repo, preSha, merged.sha, { writeSet: workerWriteSet })
+    : null;
+  const landedHost = linkedTicket?.assignment?.host || linkedTicket?.execution?.host || '';
+  recordTelemetry(td, {
+    event: 'distill',
+    moduleId: mod.id,
+    ticketId: mod.ticketId || null,
+    host: landedHost,
+    firstPass: (linkedTicket?.hostHistory?.length || 1) <= 1 && !tamperAlerts?.tampered,
+  });
+  if (tamperAlerts?.tampered) {
+    recordTelemetry(td, {
+      event: 'tamper_alert',
+      moduleId: mod.id,
+      ticketId: mod.ticketId || null,
+      host: landedHost,
+      files: tamperAlerts.findings.map((f) => f.file),
+    });
+  }
+
+  // Automatic Vacuum GC: once merged cleanly, release path lease and remove clean flask worktree
+  release(td, mod.id);
+  if (mod.workerId) release(td, mod.workerId);
+  const vacuum = opts.keepFlask ? { removed: false, reason: 'keep-flask' } : vacuumLandedBranch(repo, source);
+  if (!opts.keepFlask && primaryBranch !== source && primaryBranch.startsWith('team/')) {
+    git(repo, ['branch', '-d', primaryBranch]);
+  }
+
   return {
     ok: true,
     role: 'router',
@@ -361,6 +441,9 @@ export function gitLand(repo, td, opts = {}) {
     sha: merged.sha,
     message,
     gate: 'accepted',
+    vacuum,
+    ...(atlas ? { atlas } : {}),
+    ...(tamperAlerts?.tampered ? { tamperAlerts } : {}),
     disposition: 'landed',
     bounced: false,
     escalated: false,
