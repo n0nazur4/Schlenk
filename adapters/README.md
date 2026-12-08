@@ -15,10 +15,14 @@
 # 一次装到所有已知宿主 skills 目录（推荐）
 npm run install:pm
 # 或
-node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --skill pm
+node <schlenk>/adapters/_install.mjs --skill pm
 
-# 单宿主 + 写入产品仓 AGENTS 块
-node D:\01_Projects\Active\project-team-pm\adapters\_install.mjs --host codex --repo D:\path\to\product --skill pm
+# 单宿主 + 写入产品仓 AGENTS 块（只改说明块，不刷新 .team/tools）
+node <schlenk>/adapters/_install.mjs --host codex --repo <product> --skill pm
+
+# 已有产品仓双 CLI 非破坏升级（保留 legacy + D-024/D-025；不覆盖看板）
+node <schlenk>/adapters/_install.mjs --upgrade --repo <product>
+# 或：node <schlenk>/adapters/project-upgrade.mjs --repo <product>
 ```
 
 装好后用户一句话：`/pm 接管这个项目：…`

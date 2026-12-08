@@ -4,7 +4,7 @@
 
 **入口：** Cursor、Claude、DSH、Zcode 说 `/pm`。Codex CLI 说 `$pm`，桌面输入框选 `@pm`（斜杠菜单没有 `/pm`）。**默认角色=Router**：禁止亲自实现，必须 `ticket dispatch` 开命名 Worker。操作卡见 [SKILL.md](SKILL.md)；完整契约见 [UNIVERSAL.md](UNIVERSAL.md)。桌面显示名在 `agents/openai.yaml`。
 
-**控制面独立仓：** `D:/01_Projects/Active/project-team-pm`（本目录即该仓的 `skill/`，安装名 `pm`）。  
+**控制面独立仓：** GitHub `akane-503/project-team-pm`（本目录即该仓的 `skill/`，安装名 `pm`）。  
 跨工具适配、Manager 守护见仓根 `README.md` / `adapters/` / `services/`。
 
 ## 安装（推荐）
@@ -174,8 +174,21 @@ node --test tests/team.test.mjs
 
 ## 升级
 
+**已有产品仓（legacy `.team/tools` + 新 PM）** — 非破坏双 CLI 升级（保留 D-024/D-025，不覆盖双看板）：
+
 ```bash
-node .team/tools/team.mjs init --tools-only   # 从技能目录刷新 CLI/模板
+slk project-upgrade --repo <产品仓>
+# status 歧义：node .team/tools/team.mjs status --pm|--local
+# 回滚：slk project-upgrade --repo <产品仓> --rollback
+```
+
+**不要**把 `skill/scripts/team.mjs` 复制覆盖到 `.team/tools/team.mjs`。
+
+仅刷新 legacy 自身模板（不会获得 `rules`）：
+
+```bash
+node .team/tools/team.legacy.mjs init --tools-only
+# 未升级前仍是：node .team/tools/team.mjs init --tools-only
 ```
 
 技能自身更新：改本仓 `skill/`，再 `npm run install:pm`（或重链到各宿主 `skills/pm`）。
