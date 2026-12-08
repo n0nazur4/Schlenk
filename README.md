@@ -36,7 +36,7 @@ slk modules dispatch --mode auto --host auto
 
 ### 1. 集中式反应瓶（`.flasks`）与自动抽真空 GC
 - 所有项目的工作树不再作为 `<repo>.wt` 或 `<repo>.team-worktrees` 散落在活跃项目同级目录：
-  - `Active\` 下的项目默认统一收纳到上层 `D:\01_Projects\.flasks\<项目名>\<反应瓶ID>`（可通过 `SCHLENK_FLASKS_DIR` 覆盖）；
+  - `Active\` 下的项目默认统一收纳到上层 `.flasks/<项目名>/<反应瓶ID>`（可通过 `SCHLENK_FLASKS_DIR` 覆盖）；
   - 自动溯源主仓 `--git-common-dir`，在反应瓶内误跑派工也不会套娃；
   - 中文模块名自动映射为纯 ASCII 分支与目录名，彻底告别八进制转义乱码。
 - **自动回收与存量清理**：
@@ -63,6 +63,34 @@ slk modules dispatch --mode auto --host auto
 ## ToolPerch（ai-pet）兼容对接
 
 `Schlenk` 完整保留 `bin/team.mjs`、`skill/scripts/team.mjs`、`src/board.mjs`、`team status --json` 与 `team ticket list` 契约，可随时通过 `TEAM_PM_CLI` / `TEAM_PM_SRC` 或目录 Junction 无缝切换。
+
+## 已有产品仓双 CLI 升级
+
+官方 `_install --repo` **只**改写 AGENTS 说明块，不会刷新 `.team/tools`。若产品仓仍使用 legacy `task`/`bulletin` CLI（含本地 D-024/D-025），运行：
+
+```powershell
+slk project-upgrade --repo <产品仓>
+# status 需显式：node .team/tools/team.mjs status --pm|--local
+# 回滚：slk project-upgrade --repo <产品仓> --rollback
+```
+
+**禁止**把 `skill/scripts/team.mjs` 覆盖到 `.team/tools/team.mjs`。
+
+## 安装发行包
+
+从 [GitHub Releases](https://github.com/akane-503/project-team-pm/releases) 下载 `schlenk-0.5.1.tgz` 和 `SHA256SUMS.txt`。核对校验值后安装。
+
+```powershell
+Get-FileHash .\schlenk-0.5.1.tgz -Algorithm SHA256
+npm install --global .\schlenk-0.5.1.tgz
+node "$(npm root -g)/schlenk/adapters/_install.mjs" --host <codex|cursor|dsh|claude-code|zcode|antigravity> --skill pm
+```
+
+安装后可用 `schlenk` / `slk` / `team`。ToolPerch 可将 `TEAM_PM_CLI` 指向已安装的 `bin/team.mjs`。
+
+## 生成发行包
+
+从干净的 Git 工作树运行 `npm test`，再运行 `npm pack --pack-destination <输出目录>`，为生成的 tarball 记录 SHA256。发行仓址见 `package.json` → `repository.url`（`akane-503/project-team-pm`）。包保持 `private: true`，只通过 GitHub Release 分发，不执行 npm registry publish。
 
 ## 测试与冒烟验证
 

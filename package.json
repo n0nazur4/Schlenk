@@ -1,6 +1,6 @@
 {
   "name": "schlenk",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "private": true,
   "description": "Schlenk — Cross-harness multi-agent orchestration control plane (formerly project-team-pm)",
   "type": "module",
