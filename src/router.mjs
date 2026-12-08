@@ -12,6 +12,7 @@ import path from 'node:path';
 import { assertOneLine, stageForKind } from './writeback.mjs';
 import { atomicWriteJson, withStoreLock } from './store-lock.mjs';
 import { enqueueCallback } from './inbox.mjs';
+import { mergeAtlasNotes, parseAtlasNotes } from './atlas.mjs';
 
 export const REPORT_KINDS = Object.freeze([
   'progress',
@@ -217,7 +218,9 @@ export function reportTicket(td, {
   gap,
   deliverable,
   stage,
+  atlas,
 } = {}) {
+  const parsedAtlas = parseAtlasNotes(atlas);
   const kind = REPORT_KIND_ALIASES[rawKind] || rawKind;
   if (!ticketId || !kind) {
     const err = new Error('report requires --id and --kind');
@@ -246,10 +249,12 @@ export function reportTicket(td, {
       deliverable: onePath,
       summary: oneConclusion,
       attention: null,
+      ...(parsedAtlas.length ? { atlas: parsedAtlas } : {}),
       at: nowIso(),
     };
     t.reports.push(entry);
     if (t.reports.length > MAX_REPORTS) t.reports.splice(0, t.reports.length - MAX_REPORTS);
+    if (parsedAtlas.length) t.atlasNotes = mergeAtlasNotes(t.atlasNotes || [], parsedAtlas);
     t.updatedAt = nowIso();
 
     if (kind === 'ready') t.status = 'ready';

@@ -9,7 +9,7 @@ const MAX_RELATED = 4;
 const MAX_CONTEXT = 12 * 1024;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 
-function repoPath(value, glob = false) {
+export function repoPath(value, glob = false) {
   if (typeof value !== 'string') return null;
   const rel = value.replaceAll('\\', '/').replace(/^\.\//u, '');
   const invalid = glob ? /[\x00-\x1f:<>"|\[\]{}]/u : /[\x00-\x1f:<>"|*?]/u;
@@ -23,7 +23,7 @@ export function deliverableReadPath(value) {
   return typeof value === 'string' && !/[\s,`;]/u.test(value) ? repoPath(value) : null;
 }
 
-function regularFile(root, rel) {
+export function regularFile(root, rel) {
   try {
     const parts = rel.split('/');
     let target = root;
@@ -62,7 +62,7 @@ function readIndex(root, rel, limit) {
   }
 }
 
-function scopeMatcher(value) {
+export function scopeMatcher(value) {
   const pattern = repoPath(value, true);
   if (!pattern) return null;
   if (!/[*?]/u.test(pattern)) return (rel) => rel === pattern || rel.startsWith(pattern + '/');

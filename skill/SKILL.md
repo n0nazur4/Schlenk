@@ -53,8 +53,18 @@ description: 跨工具 PM 控制面。本会话从第一句起、整个生命周
 
 ```bash
 team ticket report --id T-001 --kind ready \
-  --conclusion "接口可调用" --gap "" --deliverable src/a.mjs
+  --conclusion "接口可调用" --gap "" --deliverable src/a.mjs \
+  --atlas "src/a.mjs::导出统一读写接口::返回字段不可缺省"
 ```
+
+## 原生代码图谱（`slk atlas`）
+
+`Schlenk Atlas`（`.team/atlas.jsonl`）用一文件一行的字典序 JSONL 维护代码结构依赖（`R`）、导出符号（`A`）、职责（`F`）与不变量（`S`），并用 CRLF 无关的 Git blob 哈希做毫秒级过期校验：
+
+- `slk atlas scan [--paths a,b]`：0 模型成本静态扫描源码依赖与导出符号，先建骨架。
+- `slk atlas status`：查看鲜活语义 / 过期条目 / 待补骨架计数。
+- Worker 交单附 `--atlas "路径::职责::不变量"`，会在 `slk distill` 合入主干后自动同步图谱。
+- `distill`（`git land`）若触及下游不变量或产生语义漂移，会在返回对象 `atlas.invariantAlerts` / `atlas.semanticDrift` 中给出提示；由主管理员自行核对、运行 `slk atlas set --path <文件> --f "..." --s "..."` 更新，或补派收尾工单（不打断赞助人）。
 
 `writebacks[]` 只有 `ticketId`、`stage`、`conclusion`、`gap`、`deliverable`。多行、超长、`diff --git`、代码围栏会被拒绝。`--attention` 不会问赞助人。
 

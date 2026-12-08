@@ -8,6 +8,7 @@ import { spawnSync } from 'node:child_process';
 import { DEFAULT_GATE, loadQueue, runGate } from './gate.mjs';
 import { loadLeases, pathCovered, pruneExpired, release } from './lease.mjs';
 import { listFlasks, toAsciiFlaskId, vacuumLandedBranch } from './flasks.mjs';
+import { syncAtlasOnLand } from './atlas.mjs';
 import {
   appendDecision,
   loadDecisions,
@@ -366,6 +367,7 @@ export function gitLand(repo, td, opts = {}) {
     opts.message || `land ${mod.id}: ${accept.conclusion || '验收达到预期'}`,
     'message',
   );
+  const preSha = String(git(repo, ['rev-parse', target]).stdout || '').trim();
   const merged = mergeBranch(repo, source, target, message);
   if (!merged.ok) {
     return hold(td, mod, {
@@ -377,6 +379,21 @@ export function gitLand(repo, td, opts = {}) {
   }
   mod.branch = source;
   saveModules(td, data);
+
+  let changedPaths = [];
+  if (preSha && merged.sha) {
+    const diffRes = git(repo, ['diff', '--name-only', `${preSha}..${merged.sha}`]);
+    if (diffRes.status === 0 && diffRes.stdout) {
+      changedPaths = String(diffRes.stdout)
+        .split(/\r?\n/u)
+        .map((s) => s.trim().replaceAll('\\', '/'))
+        .filter((p) => p && p !== '.team' && !p.startsWith('.team/'));
+    }
+  }
+  const atlas = syncAtlasOnLand(repo, td, {
+    changedPaths,
+    notes: linkedTicket?.atlasNotes || [],
+  });
 
   // Automatic Vacuum GC: once merged cleanly, release path lease and remove clean flask worktree
   release(td, mod.id);
@@ -399,6 +416,7 @@ export function gitLand(repo, td, opts = {}) {
     message,
     gate: 'accepted',
     vacuum,
+    ...(atlas ? { atlas } : {}),
     disposition: 'landed',
     bounced: false,
     escalated: false,

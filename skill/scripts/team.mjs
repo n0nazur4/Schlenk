@@ -48,6 +48,13 @@ import { loadScores, formatScoreTable } from '../../src/host-scores.mjs';
 import { gitLand, gitStatus } from '../../src/git-maint.mjs';
 import { listFlasks, pruneFlasks } from '../../src/flasks.mjs';
 import { drainInbox, peekInbox } from '../../src/inbox.mjs';
+import {
+  atlasStatus,
+  checkAtlasImpact,
+  readAtlasCodeContext,
+  scanAtlas,
+  setAtlasEntry,
+} from '../../src/atlas.mjs';
 import { waitForLiveWorkers } from '../../src/live-stream.mjs';
 import { digestTicket } from '../../src/writeback.mjs';
 import { syncSponsorHandoff } from '../../src/orchestrator.mjs';
@@ -171,6 +178,7 @@ function usage() {
   siphon [--host codex|zcode|cursor|dsh|claude|antigravity]                      # Schlenk alias of router handoff
   flasks [list|prune] [--into main] [--dry-run] [--include-external] [--json]    # 集中反应瓶工作树查看与抽真空回收
   inbox [peek|drain] [--force] [--json]                                          # 防冲刷审批屏障与合并回调收件箱
+  atlas scan|status|set|check|context                                            # 原生轻量代码图谱 .team/atlas.jsonl
   wait [--ids w1,w2] [--timeout-sec 600]                                         # 等待后台无头 Worker 完成（防宿主 Job Object 强杀）
 `);
 }
@@ -353,6 +361,7 @@ function cmdTicket(repo, args) {
       deliverable: argVal(args, '--deliverable') || '',
       stage: argVal(args, '--stage') || '',
       attention: argVal(args, '--attention') || null,
+      atlas: argAll(args, '--atlas'),
     });
     console.log(JSON.stringify({
       ok: true,
@@ -1139,6 +1148,61 @@ function cmdDeliver(repo, args) {
   console.log(JSON.stringify(deliverPack(repo, td), null, 2));
 }
 
+function cmdAtlas(repo, args) {
+  const td = requireTeam(repo);
+  if (!td) return;
+  const sub = args[0] && !args[0].startsWith('--') ? args[0] : 'status';
+  const rest = args[0] && !args[0].startsWith('--') ? args.slice(1) : args;
+  const asJson = rest.includes('--json');
+
+  if (sub === 'scan') {
+    const paths = (argVal(rest, '--paths') || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const res = scanAtlas(repo, td, { paths });
+    if (asJson) console.log(JSON.stringify(res, null, 2));
+    else console.log(`Atlas 扫描完成：总计 ${res.total} 个源码文件（鲜活语义 ${res.freshSemantic} / 过期 ${res.staleSemantic} / 仅骨架 ${res.skeletonOnly}）。`);
+    return;
+  }
+  if (sub === 'status') {
+    const res = atlasStatus(repo, td);
+    if (asJson) {
+      console.log(JSON.stringify(res, null, 2));
+    } else if (!res.exists) {
+      console.log('尚未建立 .team/atlas.jsonl（可运行 slk atlas scan 零成本扫描静态骨架）。');
+    } else {
+      console.log(`Atlas 状态：共 ${res.total} 条（鲜活语义 ${res.freshSemantic} / 语义过期 ${res.staleSemantic} / 待补语义骨架 ${res.skeletonOnly} / 磁盘缺失 ${res.missingOnDisk}）`);
+    }
+    return;
+  }
+  if (sub === 'set') {
+    const relPath = argVal(rest, '--path');
+    const F = rest.includes('--f') ? argVal(rest, '--f') : undefined;
+    const S = rest.includes('--s') ? argVal(rest, '--s') : undefined;
+    const R = rest.includes('--r') ? argVal(rest, '--r').split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+    const A = rest.includes('--a') ? argVal(rest, '--a').split(',').map((s) => s.trim()).filter(Boolean) : undefined;
+    const res = setAtlasEntry(repo, td, { path: relPath, F, S, R, A });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+  if (sub === 'check') {
+    const paths = (argVal(rest, '--paths') || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const res = checkAtlasImpact(repo, td, {
+      changedPaths: paths,
+      branch: argVal(rest, '--branch') || '',
+      base: argVal(rest, '--into') || 'main',
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+  if (sub === 'context') {
+    const paths = (argVal(rest, '--paths') || '').split(',').map((s) => s.trim()).filter(Boolean);
+    const res = readAtlasCodeContext(repo, td, paths, argVal(rest, '--read') || null);
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+  console.error('usage: schlenk atlas scan|status|set|check|context [--json]');
+  process.exitCode = 1;
+}
+
 function main() {
   const args = process.argv.slice(2);
   const cmd = args[0];
@@ -1225,6 +1289,7 @@ function main() {
     if (cmd === 'distill') return cmdGit(repo, ['land', ...args.slice(1)]);
     if (cmd === 'flasks' || cmd === 'wt') return cmdFlasks(repo, args.slice(1));
     if (cmd === 'inbox') return cmdInbox(repo, args.slice(1));
+    if (cmd === 'atlas') return cmdAtlas(repo, args.slice(1));
     if (cmd === 'wait') {
       const td = requireTeam(repo);
       if (!td) return;

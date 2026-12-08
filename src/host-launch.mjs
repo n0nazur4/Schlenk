@@ -24,6 +24,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { clipOneLine } from './writeback.mjs';
 import { readAociCodeContext } from './aoci-context.mjs';
+import { readAtlasCodeContext } from './atlas.mjs';
 import { resolveFlaskPath, resolveMainRepo } from './flasks.mjs';
 
 const windowsBackground = fileURLToPath(new URL('./windows-background.mjs', import.meta.url));
@@ -205,13 +206,13 @@ export function ensureWorktree(codeRepo, workerId, base = 'HEAD', links = [], op
   return { ok: true, flaskId, cwd: dir, branch, gitdir: info.commonGitDir, linked };
 }
 
-function checkoutCodeContext(cwd, writeSet, readPath) {
+function checkoutCodeContext(cwd, writeSet, readPath, td) {
   try {
     const top = git(cwd, ['rev-parse', '--show-toplevel']);
     if (!top.ok) return null;
     const root = fs.realpathSync.native(cwd);
     if (fs.realpathSync.native(top.out) !== root) return null;
-    return readAociCodeContext(root, writeSet, readPath);
+    return readAtlasCodeContext(root, td, writeSet, readPath) ?? readAociCodeContext(root, writeSet, readPath);
   } catch {
     return null;
   }
@@ -229,7 +230,7 @@ export function writeWorkerBrief({ td, ticket, host, writeSet, cwd, branch, prom
   const goalSummary = clipOneLine(goal);
   const currentBranch = git(cwd, ['branch', '--show-current']).out || null;
   const codeContext = (writeSet?.length || ticket.readPath) && (!branch || branch === currentBranch)
-    ? checkoutCodeContext(cwd, writeSet, ticket.readPath) : null;
+    ? checkoutCodeContext(cwd, writeSet, ticket.readPath, td) : null;
   const workBranch = branch ?? currentBranch;
   const commitInstruction = `在本工作树分支提交，提交信息以 "${id}:" 开头。不要 push，不要合并到 main。`;
   const brief = {
@@ -243,7 +244,7 @@ export function writeWorkerBrief({ td, ticket, host, writeSet, cwd, branch, prom
       cwd: path.dirname(td),
       command: ['node', teamCli, 'ticket', 'report', '--id', id],
       kinds: ['ready', 'blocked'],
-      flags: ['--conclusion', '--gap', '--deliverable'],
+      flags: ['--conclusion', '--gap', '--deliverable', '--atlas'],
     },
     markdown: promptFile,
   };
@@ -264,7 +265,7 @@ function briefPrompt({ ticketId, title, briefFile, promptFile }) {
     briefFile,
     `按 JSON 的任务目标和写集执行。goalHasDetails 为 true 或 JSON 无法读取时，查阅 Markdown：${promptFile}`,
     `在 JSON 指定的工作树中检查已有改动并继续；有写集时只改列出的路径。提交到当前分支，提交信息以 "${ticketId}:" 开头。不要 push、merge、切换分支或打开可见窗口。`,
-    '用 report 中的命令回写一行（结论最多 200 字）。遇额度耗尽或 403，用 --kind blocked 回写以触发改派。',
+    '用 report 中的命令回写一行（结论最多 200 字）。改了源码时可附 --atlas "路径::职责::不变量" 同步图谱；遇额度耗尽或 403 用 --kind blocked 触发改派。',
   ].join('\n');
 }
 
