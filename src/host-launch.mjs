@@ -225,7 +225,7 @@ export function workerBriefPath(td, ticket) {
   return path.join(td, 'dsh-open', 'worker-' + key + '.json');
 }
 
-export function writeWorkerBrief({ td, ticket, host, writeSet, cwd, branch, promptFile, teamCli }) {
+export function writeWorkerBrief({ td, ticket, host, writeSet, cwd, branch, promptFile, teamCli, model = '' }) {
   const { id, title, goal, assignment } = ticket;
   const briefFile = workerBriefPath(td, ticket);
   const goalSummary = clipOneLine(goal);
@@ -235,10 +235,21 @@ export function writeWorkerBrief({ td, ticket, host, writeSet, cwd, branch, prom
   const handoffLedger = buildHandoffContext(td, id, { seedTicketId: ticket.seedTicketId || '' });
   const workBranch = branch ?? currentBranch;
   const commitInstruction = `在本工作树分支提交，提交信息以 "${id}:" 开头。不要 push，不要合并到 main。`;
+  const resolvedModel = String(
+    (typeof model === 'object' && model ? model.id : model)
+    || assignment.model
+    || ticket.execution?.model
+    || '',
+  ).trim();
   const brief = {
     schemaVersion: 1,
     ticket: { id, title, goal: goalSummary, goalHasDetails: Boolean(goal && goal.trim() !== goalSummary) },
-    assignment: { workerId: assignment.workerId, sessionLabel: assignment.sessionLabel, host },
+    assignment: {
+      workerId: assignment.workerId,
+      sessionLabel: assignment.sessionLabel,
+      host,
+      ...(resolvedModel ? { model: resolvedModel } : {}),
+    },
     workspace: { cwd, branch: workBranch, writeSet },
     commit: { branch: workBranch, messagePrefix: `${id}:`, instruction: commitInstruction },
     ...(codeContext ? { codeContext } : {}),
@@ -356,7 +367,7 @@ export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLa
   if (!preview) fs.mkdirSync(runs, { recursive: true });
   // 预演也物化结构化工单：派工凭证要返回可核对的 brief，且它不属于 .team 状态。
   const briefFile = brief
-    ? writeWorkerBrief({ ...brief, td, host, cwd: wt.cwd, branch: wt.branch, promptFile, teamCli })
+    ? writeWorkerBrief({ ...brief, td, host, cwd: wt.cwd, branch: wt.branch, promptFile, teamCli, model })
     : null;
   const basePrompt = briefFile
     ? briefPrompt({ ticketId, title, briefFile, promptFile })
@@ -479,7 +490,7 @@ export function launchSubagent({ host, hostCfg = {}, ticketId, workerId, session
   const briefFile = brief
     ? (preview
       ? workerBriefPath(td, brief.ticket)
-      : writeWorkerBrief({ ...brief, td, host, cwd: wt.cwd, branch: wt.branch, promptFile, teamCli }))
+      : writeWorkerBrief({ ...brief, td, host, cwd: wt.cwd, branch: wt.branch, promptFile, teamCli, model }))
     : null;
   const subagentFile = path.join(td, 'runs', `${workerId}.subagent.md`);
   const prompt = subagentPrompt({

@@ -228,6 +228,7 @@ export function reportTicket(td, {
   nextSteps,
   artifacts,
   sessionId,
+  parentSessionId,
 } = {}) {
   const parsedAtlas = parseAtlasNotes(atlas);
   const parsedLedger = parseLedgerFlags({ verified, deadEnds, nextSteps, artifacts });
@@ -297,7 +298,8 @@ export function reportTicket(td, {
   const assignedHost = result.ticket.assignment?.host || result.ticket.execution?.host || '';
   const hasLedgerPayload = Boolean(
     parsedLedger.verified.length || parsedLedger.deadEnds.length
-    || parsedLedger.nextSteps.length || parsedLedger.artifacts.length || sessionId,
+    || parsedLedger.nextSteps.length || parsedLedger.artifacts.length
+    || sessionId || parentSessionId,
   );
   if (hasLedgerPayload || kind === 'blocked' || kind === 'failed') {
     try {
@@ -306,6 +308,7 @@ export function reportTicket(td, {
         ...(assignedHost ? { lastHost: assignedHost } : {}),
         ...(result.ticket.execution?.model ? { lastModel: result.ticket.execution.model } : {}),
         ...(sessionId ? { lastSessionId: String(sessionId) } : {}),
+        ...(parentSessionId ? { lastParentSessionId: String(parentSessionId) } : {}),
         ...((kind === 'blocked' || kind === 'failed') && (oneGap || oneConclusion)
           ? { failureReason: oneGap || oneConclusion }
           : {}),

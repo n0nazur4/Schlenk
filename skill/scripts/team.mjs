@@ -380,6 +380,7 @@ function cmdTicket(repo, args) {
       nextSteps: argAll(args, '--next-step'),
       artifacts: argAll(args, '--artifact'),
       sessionId: argVal(args, '--session-id') || '',
+      parentSessionId: argVal(args, '--parent-session-id') || '',
     });
     console.log(JSON.stringify({
       ok: true,
@@ -424,6 +425,7 @@ function cmdTicket(repo, args) {
   relaunch --id T-001 [--mode auto|subagent|headless|manual] [--model <id>] [--dry-run]
   reroute --id T-001 [--exclude host] [--mode ...] [--model <id>] [--dry-run]
   report --kind ${REPORT_KINDS.join('|')} [--conclusion 一行] [--gap 一行] [--deliverable 路径]
+         [--session-id <id>] [--parent-session-id <id>]
   默认 auto：原生子智能体 → 后台 CLI → 人工兜底；默认不开窗，--spawn 才保留旧开窗行为。
   禁止回灌日志或 diff。--attention 不会打断赞助人。`);
   process.exitCode = 1;

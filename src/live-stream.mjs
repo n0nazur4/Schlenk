@@ -47,6 +47,33 @@ export function updateLiveWorker(td, workerId, patch) {
  * Inspect a single stdout/stderr line from a worker CLI and extract semantic
  * `{ phase, action, tokensUsed, errorHint }` if recognizable.
  */
+/** Pull child/parent thread ids from Codex Desktop rollouts and exec --json events. */
+function sessionIdsFromEvent(evt) {
+  const payload = evt?.payload && typeof evt.payload === 'object' ? evt.payload : null;
+  // Codex Desktop session_meta: payload.id = child thread; payload.session_id often repeats the parent.
+  const spawnParent = payload?.source?.subagent?.thread_spawn?.parent_thread_id
+    || payload?.parent_thread_id
+    || evt?.parent_thread_id
+    || null;
+  if (evt?.type === 'session_meta' && payload) {
+    const child = payload.id || payload.thread_id || null;
+    return {
+      sessionId: child || null,
+      parentSessionId: spawnParent || (child && payload.session_id && payload.session_id !== child ? payload.session_id : null) || null,
+    };
+  }
+  const sessionId = evt?.thread_id || payload?.thread_id || evt?.session_id || evt?.sessionId || payload?.id || null;
+  return { sessionId, parentSessionId: spawnParent };
+}
+
+function withSession(base, sessionId, parentSessionId) {
+  return {
+    ...base,
+    ...(sessionId ? { sessionId } : {}),
+    ...(parentSessionId ? { parentSessionId } : {}),
+  };
+}
+
 export function parseWorkerStreamLine(rawLine) {
   const line = String(rawLine || '').trim();
   if (!line) return null;
@@ -55,7 +82,7 @@ export function parseWorkerStreamLine(rawLine) {
   if (line.startsWith('{') && line.endsWith('}')) {
     try {
       const evt = JSON.parse(line);
-      const sessionId = evt.thread_id || evt.session_id || evt.sessionId || null;
+      const { sessionId, parentSessionId } = sessionIdsFromEvent(evt);
       // Token usage extraction across schemas
       let tokensUsed = null;
       const u = evt.usage || evt.message?.usage || evt.result?.usage;
@@ -64,19 +91,26 @@ export function parseWorkerStreamLine(rawLine) {
         if (total > 0) tokensUsed = total;
       }
 
+      // Codex Desktop rollout / exec thread bootstrap — keep ids even without a phase.
+      if (evt.type === 'session_meta' || evt.type === 'thread.started') {
+        if (sessionId || parentSessionId) {
+          return withSession({ phase: null, action: null, tokensUsed }, sessionId, parentSessionId);
+        }
+      }
+
       // Codex JSONL events
       if (evt.type === 'item.started' || evt.type === 'item.completed') {
         const item = evt.item || {};
         if (item.type === 'command_execution' && item.command) {
-          return { phase: 'running_cmd', action: clipOneLine(`运行 ${item.command}`, 100), tokensUsed, ...(sessionId ? { sessionId } : {}) };
+          return withSession({ phase: 'running_cmd', action: clipOneLine(`运行 ${item.command}`, 100), tokensUsed }, sessionId, parentSessionId);
         }
         if (item.type === 'file_change' || item.changes) {
           const first = Array.isArray(item.changes) ? item.changes[0]?.path : item.path;
-          return { phase: 'editing', action: clipOneLine(`修改 ${first || '文件'}`, 100), tokensUsed, ...(sessionId ? { sessionId } : {}) };
+          return withSession({ phase: 'editing', action: clipOneLine(`修改 ${first || '文件'}`, 100), tokensUsed }, sessionId, parentSessionId);
         }
         if (item.type === 'reasoning' || item.type === 'agent_message') {
           const text = item.text || '';
-          return { phase: 'thinking', action: text ? clipOneLine(text, 100) : '推理中', tokensUsed, ...(sessionId ? { sessionId } : {}) };
+          return withSession({ phase: 'thinking', action: text ? clipOneLine(text, 100) : '推理中', tokensUsed }, sessionId, parentSessionId);
         }
       }
 
@@ -87,17 +121,19 @@ export function parseWorkerStreamLine(rawLine) {
           if (block?.type === 'tool_use' && block.name) {
             const target = block.input?.file_path || block.input?.path || block.input?.command || '';
             const phase = /bash|cmd|shell|exec/i.test(block.name) ? 'running_cmd' : (/edit|write|patch/i.test(block.name) ? 'editing' : 'thinking');
-            return { phase, action: clipOneLine(`${block.name} ${target}`.trim(), 100), tokensUsed, ...(sessionId ? { sessionId } : {}) };
+            return withSession({ phase, action: clipOneLine(`${block.name} ${target}`.trim(), 100), tokensUsed }, sessionId, parentSessionId);
           }
         }
       }
 
       if (evt.error || evt.type === 'error') {
         const msg = typeof evt.error === 'string' ? evt.error : (evt.error?.message || evt.message || '');
-        return { phase: 'error', action: clipOneLine(msg, 120), tokensUsed, errorHint: msg, ...(sessionId ? { sessionId } : {}) };
+        return withSession({ phase: 'error', action: clipOneLine(msg, 120), tokensUsed, errorHint: msg }, sessionId, parentSessionId);
       }
 
-      if (tokensUsed || sessionId) return { phase: null, action: null, tokensUsed, ...(sessionId ? { sessionId } : {}) };
+      if (tokensUsed || sessionId || parentSessionId) {
+        return withSession({ phase: null, action: null, tokensUsed }, sessionId, parentSessionId);
+      }
     } catch {
       /* fall through to plain text heuristics */
     }
