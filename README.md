@@ -64,13 +64,25 @@ slk modules dispatch --mode auto --host auto
 
 `Schlenk` 完整保留 `bin/team.mjs`、`skill/scripts/team.mjs`、`src/board.mjs`、`team status --json` 与 `team ticket list` 契约，可随时通过 `TEAM_PM_CLI` / `TEAM_PM_SRC` 或目录 Junction 无缝切换。
 
-## 安装发行包
+## 已有产品仓双 CLI 升级
 
-从 [GitHub Releases](https://github.com/akane-503/project-team-pm/releases) 下载 `schlenk-0.5.0.tgz` 和 `SHA256SUMS.txt`。核对校验值后安装。
+官方 `_install --repo` **只**改写 AGENTS 说明块，不会刷新 `.team/tools`。若产品仓仍使用 legacy `task`/`bulletin` CLI（含本地 D-024/D-025），运行：
 
 ```powershell
-Get-FileHash .\schlenk-0.5.0.tgz -Algorithm SHA256
-npm install --global .\schlenk-0.5.0.tgz
+slk project-upgrade --repo <产品仓>
+# status 需显式：node .team/tools/team.mjs status --pm|--local
+# 回滚：slk project-upgrade --repo <产品仓> --rollback
+```
+
+**禁止**把 `skill/scripts/team.mjs` 覆盖到 `.team/tools/team.mjs`。
+
+## 安装发行包
+
+从 [GitHub Releases](https://github.com/akane-503/project-team-pm/releases) 下载 `schlenk-0.5.1.tgz` 和 `SHA256SUMS.txt`。核对校验值后安装。
+
+```powershell
+Get-FileHash .\schlenk-0.5.1.tgz -Algorithm SHA256
+npm install --global .\schlenk-0.5.1.tgz
 node "$(npm root -g)/schlenk/adapters/_install.mjs" --host <codex|cursor|dsh|claude-code|zcode|antigravity> --skill pm
 ```
 

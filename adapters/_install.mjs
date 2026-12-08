@@ -6,12 +6,17 @@
  *   node adapters/_install.mjs --host <host> --skill [pm|project-team]
  *   node adapters/_install.mjs --skill pm                 # link pm into all known host skills dirs
  *   node adapters/_install.mjs --host <host> --repo <r> --skill pm
+ *   node adapters/_install.mjs --upgrade --repo <product> [--pm-cli <cli>] [--rollback] [--dry-run]
  *
  * Hosts: generic | cursor | codex | claude-code | zcode | dsh
+ *
+ * --upgrade installs a dual-CLI bridge for existing product repos (keeps legacy tools + D-024/D-025).
+ * It does not overwrite board JSON. Prefer this over copying skill/scripts into .team/tools.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -75,7 +80,8 @@ const HOSTS = {
 function usage() {
   console.error(`Usage:
   node adapters/_install.mjs --skill pm
-  node adapters/_install.mjs --host <${Object.keys(HOSTS).join('|')}> [--repo <path>] [--skill [pm|project-team]]`);
+  node adapters/_install.mjs --host <${Object.keys(HOSTS).join('|')}> [--repo <path>] [--skill [pm|project-team]]
+  node adapters/_install.mjs --upgrade --repo <path> [--pm-cli <cli>] [--rollback] [--dry-run] [--json]`);
 }
 
 function resolveSkillName(raw) {
@@ -144,16 +150,33 @@ const host = opts.host || (opts._[0] && HOSTS[opts._[0]] ? opts._[0] : undefined
 const wantSkill = opts.skill !== undefined;
 const skillName = wantSkill ? resolveSkillName(opts.skill) : DEFAULT_SKILL;
 const wantRepo = opts.repo || opts._[1];
+const wantUpgrade = Boolean(opts.upgrade || opts.rollback);
+
+if (wantUpgrade) {
+  if (!wantRepo) {
+    usage();
+    console.error('--upgrade/--rollback requires --repo <product>');
+    process.exit(2);
+  }
+  const upgradeCli = path.join(here, 'project-upgrade.mjs');
+  const args = [upgradeCli, '--repo', path.resolve(wantRepo)];
+  if (opts.rollback) args.push('--rollback');
+  if (opts['dry-run']) args.push('--dry-run');
+  if (opts.json) args.push('--json');
+  if (opts['pm-cli']) args.push('--pm-cli', opts['pm-cli']);
+  const r = spawnSync(process.execPath, args, { stdio: 'inherit' });
+  process.exit(r.status ?? 1);
+}
 
 if (!wantSkill && !wantRepo) {
   usage();
-  console.error('Provide --repo <product> and/or --skill [pm]');
+  console.error('Provide --repo <product> and/or --skill [pm] (or --upgrade --repo)');
   process.exit(2);
 }
 
 if (wantRepo && !host) {
   usage();
-  console.error('--repo requires --host');
+  console.error('--repo requires --host (unless using --upgrade)');
   process.exit(2);
 }
 

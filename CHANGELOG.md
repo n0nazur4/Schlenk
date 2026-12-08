@@ -1,10 +1,16 @@
 # 发布记录
 
+## 0.5.1 — 已有项目双 CLI 非破坏升级
+
+- **`project-upgrade`**：把 legacy `.team/tools/team.mjs` 保存为 `team.legacy.mjs`（保留 D-024/D-025），安装按命令族桥接的入口；PM 族（`rules`/`ticket`/`modules`…）走 Schlenk，legacy 族（`task`/`bulletin`/`link`…）走旧 CLI。
+- **`status` 歧义**：桥接入口要求 `--pm` 或 `--local`（`--board pm|local`）；不迁移、不覆盖双看板 JSON；支持幂等刷新与 `--rollback`。
+- **安装入口**：`adapters/_install.mjs --upgrade --repo <仓>`；文档去掉「从 skill 复制覆盖 tools」的危险指引。
+
 ## 0.5.0 — 工单元数据契约与熔断/交接账本
 
 - **Codex GPT 工单 host/model/session/parent 契约**：`status --json` 的 `workers[]` 暴露 `sessionLabel` / `sessionId` / `parentSessionId`（及 `parentSession` 别名）；结构化工单 brief 写入实际 `assignment.model`；`ticket report --session-id` / `--parent-session-id` 与 live 流解析写入 ledger，供桌宠读取方对齐真实父子会话。
 - **电路熔断、认知交接账本、dormant wake、fanout、防篡改与遥测**：见主仓 v0.5 合并说明；发行包清单补入 `services/`。
-- **GitHub 发行**：以 `schlenk-0.5.0.tgz` + `SHA256SUMS.txt` 发布到 `akane-503/project-team-pm` Releases（包仍为 `private`，不执行 npm registry publish）。
+- **不发布**：本条目只更新源码与 `package.json`/`files` 清单，不执行 npm publish。
 
 ## 0.4.0 — Schlenk（施兰克双排管升级版）
 

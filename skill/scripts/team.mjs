@@ -186,6 +186,8 @@ function usage() {
   cooldowns [list|clear --host <id>] [--json]                                    # 宿主 429 熔断冷却状态与手动复位
   telemetry [--json]                                                             # 静默实验遥测统计（.team/telemetry.jsonl）
   wait [--ids w1,w2] [--timeout-sec 600]                                         # 等待后台无头 Worker 完成（防宿主 Job Object 强杀）
+  project-upgrade --repo <path> [--pm-cli <cli>] [--dry-run] [--json]            # 已有项目双 CLI 非破坏升级（保留 legacy+D024/025）
+  project-upgrade --repo <path> --rollback [--dry-run]                           # 回滚桥接，恢复 team.legacy.mjs
 `);
 }
 
@@ -1443,6 +1445,12 @@ function main() {
       const res = waitForLiveWorkers(td, { workerIds: ids.length ? ids : null, timeoutMs: timeoutSec * 1000 });
       console.log(JSON.stringify(res, null, 2));
       if (!res.ok) process.exitCode = 1;
+      return;
+    }
+    if (cmd === 'project-upgrade' || cmd === 'upgrade-project') {
+      const upgradeCli = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../adapters/project-upgrade.mjs');
+      const r = spawnSync(process.execPath, [upgradeCli, ...args.slice(1)], { stdio: 'inherit', cwd: process.cwd() });
+      process.exitCode = r.status ?? 1;
       return;
     }
     usage();
