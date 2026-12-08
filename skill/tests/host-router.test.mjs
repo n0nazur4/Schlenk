@@ -257,7 +257,15 @@ test('CLI：JSON 工单贯穿实际后台启动、原地重启和 403 改派', a
     assert.deepEqual(brief.workspace, {
       cwd: current.headless.cwd, branch: current.headless.branch, writeSet: ['a.txt', 'src/**'],
     });
-    assert.deepEqual(brief.assignment, { workerId: current.worker.id, sessionLabel: session, host: current.host });
+    assert.equal(brief.assignment.workerId, current.worker.id);
+    assert.equal(brief.assignment.sessionLabel, session);
+    assert.equal(brief.assignment.host, current.host);
+    if (current.ticket?.assignment?.model || current.ticket?.execution?.model) {
+      assert.equal(
+        brief.assignment.model,
+        current.ticket.assignment?.model || current.ticket.execution?.model,
+      );
+    }
     assert.deepEqual(brief.report.command.slice(-4), ['ticket', 'report', '--id', ticket.id]);
     assert.equal(path.normalize(brief.report.cwd), dir);
     assert.deepEqual(brief.report.kinds, ['ready', 'blocked']);

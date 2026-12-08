@@ -11,6 +11,7 @@ import { spawnSync } from 'node:child_process';
 import { loadTickets } from './router.mjs';
 import { routeHost, loadHosts } from './host-router.mjs';
 import { isLiveWorkerRunning, loadLiveWorkers } from './live-stream.mjs';
+import { loadLedger } from './handoff-ledger.mjs';
 
 /** 宿主 → ai-pet 角色 id（ai-pet providers 的 defaultCharacter） */
 export const HOST_CHARACTER = {
@@ -133,12 +134,23 @@ export function buildWorkers(td, now = Date.now()) {
     // 心跳取「实时流心跳 / 日志更新 / 工作树改动」中最近的一个
     const idleSec = [liveIdle, logIdle, act?.lastEditSec].filter((x) => x !== null && x !== undefined)
       .reduce((a, b) => Math.min(a, b), Infinity);
+    let ledger = null;
+    try { ledger = loadLedger(td, t.id); } catch { /* ignore bad ledger ids */ }
+    const sessionLabel = t.assignment.sessionLabel || t.title || '';
+    const sessionId = live?.sessionId || ledger?.lastSessionId || '';
+    const parentSessionId = live?.parentSessionId || ledger?.lastParentSessionId || '';
     return {
       ticketId: t.id,
+      workerId,
       title: t.title,
       stage: last.stage || STAGE[t.status] || t.status,
       host,
       character: HOST_CHARACTER[host] || 'claude',
+      sessionLabel,
+      sessionId,
+      parentSessionId,
+      /** Alias for ToolPerch / Spectretta charrail readers. */
+      parentSession: parentSessionId,
       hostHistory: t.hostHistory || (host ? [host] : []),
       rerouted: (t.hostHistory || []).length > 1,
       reason: note.includes('选 ') ? note.slice(note.indexOf('选 '), note.indexOf('选 ') + 140) : '',
@@ -156,6 +168,8 @@ export function buildWorkers(td, now = Date.now()) {
         lastLine: tl ? lastLine(tl.text) : (live?.lastAction || ''),
         tokensUsed: live?.tokensUsed ?? (tl ? tokensUsed(tl.text) : null),
         cwd: t.launch?.cwd || '',
+        ...(sessionId ? { sessionId } : {}),
+        ...(parentSessionId ? { parentSessionId } : {}),
       } : null,
     };
   });

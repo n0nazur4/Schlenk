@@ -1,5 +1,11 @@
 # 发布记录
 
+## 0.5.0 — 工单元数据契约与熔断/交接账本
+
+- **Codex GPT 工单 host/model/session/parent 契约**：`status --json` 的 `workers[]` 暴露 `sessionLabel` / `sessionId` / `parentSessionId`（及 `parentSession` 别名）；结构化工单 brief 写入实际 `assignment.model`；`ticket report --session-id` / `--parent-session-id` 与 live 流解析写入 ledger，供桌宠读取方对齐真实父子会话。
+- **电路熔断、认知交接账本、dormant wake、fanout、防篡改与遥测**：见主仓 v0.5 合并说明；发行包清单补入 `services/`。
+- **不发布**：本条目只更新源码与 `package.json`/`files` 清单，不执行 npm publish。
+
 ## 0.4.0 — Schlenk（施兰克双排管升级版）
 
 - **品牌升级为 Schlenk**：新增 `schlenk` / `slk` CLI 主入口与实验室概念子命令（`flasks` 反应瓶管理、`distill` 精馏合入、`siphon` 虹吸换届、`inbox` 回调收件箱），同时 100% 保留 `team` / `bin/team.mjs` 与 `status --json` 向后兼容 `ToolPerch`。

@@ -582,7 +582,7 @@ function dispatchTicketInner(repo, td, opts = {}) {
     briefFile = preview
       ? workerBriefPath(td, assigned)
       : writeWorkerBrief({
-        ...brief, td, host, cwd: subagent?.cwd || repo, promptFile, teamCli,
+        ...brief, td, host, cwd: subagent?.cwd || repo, promptFile, teamCli, model: finalModel,
       });
   }
 

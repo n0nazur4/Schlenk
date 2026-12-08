@@ -113,6 +113,7 @@ function runWorker({ argv, promptFile, log, td = '', ticketId = '', workerId = '
   let lastAction = '启动宿主进程';
   let tokensUsed = null;
   let sessionId = '';
+  let parentSessionId = '';
   const recentActions = [];
   let lastError = '';
   let recentTail = '';
@@ -126,6 +127,7 @@ function runWorker({ argv, promptFile, log, td = '', ticketId = '', workerId = '
       updateLedger(td, ticketId, {
         ...(host ? { lastHost: host } : {}),
         ...(sessionId ? { lastSessionId: sessionId } : {}),
+        ...(parentSessionId ? { lastParentSessionId: parentSessionId } : {}),
         recentActions,
         ...(lastError ? { failureReason: clipOneLine(lastError, 200) } : {}),
       });
@@ -149,6 +151,7 @@ function runWorker({ argv, promptFile, log, td = '', ticketId = '', workerId = '
         lastAction,
         tokensUsed,
         ...(sessionId ? { sessionId } : {}),
+        ...(parentSessionId ? { parentSessionId } : {}),
         startedAt,
         heartbeatAt: now,
         ...extra,
@@ -167,6 +170,10 @@ function runWorker({ argv, promptFile, log, td = '', ticketId = '', workerId = '
       const parsed = parseWorkerStreamLine(line);
       if (!parsed) continue;
       if (parsed.sessionId && parsed.sessionId !== sessionId) { sessionId = String(parsed.sessionId); dirty = true; }
+      if (parsed.parentSessionId && parsed.parentSessionId !== parentSessionId) {
+        parentSessionId = String(parsed.parentSessionId);
+        dirty = true;
+      }
       if (parsed.phase) { phase = parsed.phase; dirty = true; }
       if (parsed.action) {
         lastAction = parsed.action;

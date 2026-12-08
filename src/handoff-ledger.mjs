@@ -2,7 +2,7 @@ import path from 'node:path';
 import { atomicWriteJson, readJsonSafe, withStoreLock } from './store-lock.mjs';
 import { clipOneLine } from './writeback.mjs';
 
-const metadataFields = ['lastHost', 'lastModel', 'lastSessionId', 'failureReason'];
+const metadataFields = ['lastHost', 'lastModel', 'lastSessionId', 'lastParentSessionId', 'failureReason'];
 const listFields = ['verified', 'deadEnds', 'nextSteps', 'recentActions', 'artifacts'];
 
 export function ledgerPath(td, ticketId) {
@@ -52,7 +52,7 @@ export function loadLedger(td, ticketId) {
   const file = ledgerPath(td, ticketId);
   const empty = {
     ticketId, updatedAt: null, verified: [], deadEnds: [], nextSteps: [], recentActions: [],
-    lastHost: '', lastModel: '', lastSessionId: '', failureReason: '', artifacts: [],
+    lastHost: '', lastModel: '', lastSessionId: '', lastParentSessionId: '', failureReason: '', artifacts: [],
   };
   let stored;
   try {
