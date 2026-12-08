@@ -55,6 +55,7 @@ export function parseWorkerStreamLine(rawLine) {
   if (line.startsWith('{') && line.endsWith('}')) {
     try {
       const evt = JSON.parse(line);
+      const sessionId = evt.thread_id || evt.session_id || evt.sessionId || null;
       // Token usage extraction across schemas
       let tokensUsed = null;
       const u = evt.usage || evt.message?.usage || evt.result?.usage;
@@ -67,15 +68,15 @@ export function parseWorkerStreamLine(rawLine) {
       if (evt.type === 'item.started' || evt.type === 'item.completed') {
         const item = evt.item || {};
         if (item.type === 'command_execution' && item.command) {
-          return { phase: 'running_cmd', action: clipOneLine(`运行 ${item.command}`, 100), tokensUsed };
+          return { phase: 'running_cmd', action: clipOneLine(`运行 ${item.command}`, 100), tokensUsed, ...(sessionId ? { sessionId } : {}) };
         }
         if (item.type === 'file_change' || item.changes) {
           const first = Array.isArray(item.changes) ? item.changes[0]?.path : item.path;
-          return { phase: 'editing', action: clipOneLine(`修改 ${first || '文件'}`, 100), tokensUsed };
+          return { phase: 'editing', action: clipOneLine(`修改 ${first || '文件'}`, 100), tokensUsed, ...(sessionId ? { sessionId } : {}) };
         }
         if (item.type === 'reasoning' || item.type === 'agent_message') {
           const text = item.text || '';
-          return { phase: 'thinking', action: text ? clipOneLine(text, 100) : '推理中', tokensUsed };
+          return { phase: 'thinking', action: text ? clipOneLine(text, 100) : '推理中', tokensUsed, ...(sessionId ? { sessionId } : {}) };
         }
       }
 
@@ -86,17 +87,17 @@ export function parseWorkerStreamLine(rawLine) {
           if (block?.type === 'tool_use' && block.name) {
             const target = block.input?.file_path || block.input?.path || block.input?.command || '';
             const phase = /bash|cmd|shell|exec/i.test(block.name) ? 'running_cmd' : (/edit|write|patch/i.test(block.name) ? 'editing' : 'thinking');
-            return { phase, action: clipOneLine(`${block.name} ${target}`.trim(), 100), tokensUsed };
+            return { phase, action: clipOneLine(`${block.name} ${target}`.trim(), 100), tokensUsed, ...(sessionId ? { sessionId } : {}) };
           }
         }
       }
 
       if (evt.error || evt.type === 'error') {
         const msg = typeof evt.error === 'string' ? evt.error : (evt.error?.message || evt.message || '');
-        return { phase: 'error', action: clipOneLine(msg, 120), tokensUsed, errorHint: msg };
+        return { phase: 'error', action: clipOneLine(msg, 120), tokensUsed, errorHint: msg, ...(sessionId ? { sessionId } : {}) };
       }
 
-      if (tokensUsed) return { phase: null, action: null, tokensUsed };
+      if (tokensUsed || sessionId) return { phase: null, action: null, tokensUsed, ...(sessionId ? { sessionId } : {}) };
     } catch {
       /* fall through to plain text heuristics */
     }

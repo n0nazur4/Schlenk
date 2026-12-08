@@ -9,6 +9,9 @@ import { DEFAULT_GATE, loadQueue, runGate } from './gate.mjs';
 import { loadLeases, pathCovered, pruneExpired, release } from './lease.mjs';
 import { listFlasks, toAsciiFlaskId, vacuumLandedBranch } from './flasks.mjs';
 import { syncAtlasOnLand } from './atlas.mjs';
+import { inspectTestTampering } from './anti-tamper.mjs';
+import { loadBoard } from './board.mjs';
+import { recordTelemetry } from './telemetry.mjs';
 import {
   appendDecision,
   loadDecisions,
@@ -394,6 +397,29 @@ export function gitLand(repo, td, opts = {}) {
     changedPaths,
     notes: linkedTicket?.atlasNotes || [],
   });
+  const workerWriteSet = linkedTicket?.assignment?.workerId
+    ? (loadBoard(td).nodes.find((n) => n.id === linkedTicket.assignment.workerId)?.writeSet || [])
+    : [];
+  const tamperAlerts = (preSha && merged.sha)
+    ? inspectTestTampering(repo, preSha, merged.sha, { writeSet: workerWriteSet })
+    : null;
+  const landedHost = linkedTicket?.assignment?.host || linkedTicket?.execution?.host || '';
+  recordTelemetry(td, {
+    event: 'distill',
+    moduleId: mod.id,
+    ticketId: mod.ticketId || null,
+    host: landedHost,
+    firstPass: (linkedTicket?.hostHistory?.length || 1) <= 1 && !tamperAlerts?.tampered,
+  });
+  if (tamperAlerts?.tampered) {
+    recordTelemetry(td, {
+      event: 'tamper_alert',
+      moduleId: mod.id,
+      ticketId: mod.ticketId || null,
+      host: landedHost,
+      files: tamperAlerts.findings.map((f) => f.file),
+    });
+  }
 
   // Automatic Vacuum GC: once merged cleanly, release path lease and remove clean flask worktree
   release(td, mod.id);
@@ -417,6 +443,7 @@ export function gitLand(repo, td, opts = {}) {
     gate: 'accepted',
     vacuum,
     ...(atlas ? { atlas } : {}),
+    ...(tamperAlerts?.tampered ? { tamperAlerts } : {}),
     disposition: 'landed',
     bounced: false,
     escalated: false,

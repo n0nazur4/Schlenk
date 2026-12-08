@@ -26,6 +26,7 @@ import { clipOneLine } from './writeback.mjs';
 import { readAociCodeContext } from './aoci-context.mjs';
 import { readAtlasCodeContext } from './atlas.mjs';
 import { resolveFlaskPath, resolveMainRepo } from './flasks.mjs';
+import { buildHandoffContext, buildResumeCommand } from './handoff-ledger.mjs';
 
 const windowsBackground = fileURLToPath(new URL('./windows-background.mjs', import.meta.url));
 
@@ -39,7 +40,7 @@ const windowsBackground = fileURLToPath(new URL('./windows-background.mjs', impo
  *   - dsh --profile headless：没有模型参数，模型由 profile 决定，模板不传模型
  */
 export const DEFAULT_HEADLESS = {
-  codex: ['codex', 'exec', '--ignore-user-config', '--ephemeral', '-C', '{cwd}', '--add-dir', '{team}', '--add-dir', '{gitdir}',
+  codex: ['codex', 'exec', '--json', '-C', '{cwd}', '--add-dir', '{team}', '--add-dir', '{gitdir}',
     '-m', '{model}', '-c', 'model_reasoning_effort="{effort}"',
     '-s', 'danger-full-access', '-c', 'approval_policy="never"', '-'],
   cursor: ['cursor-agent', '-p', '--force', '--trust', '--output-format', 'stream-json', '--model', '{model}',
@@ -231,6 +232,7 @@ export function writeWorkerBrief({ td, ticket, host, writeSet, cwd, branch, prom
   const currentBranch = git(cwd, ['branch', '--show-current']).out || null;
   const codeContext = (writeSet?.length || ticket.readPath) && (!branch || branch === currentBranch)
     ? checkoutCodeContext(cwd, writeSet, ticket.readPath, td) : null;
+  const handoffLedger = buildHandoffContext(td, id, { seedTicketId: ticket.seedTicketId || '' });
   const workBranch = branch ?? currentBranch;
   const commitInstruction = `在本工作树分支提交，提交信息以 "${id}:" 开头。不要 push，不要合并到 main。`;
   const brief = {
@@ -240,11 +242,12 @@ export function writeWorkerBrief({ td, ticket, host, writeSet, cwd, branch, prom
     workspace: { cwd, branch: workBranch, writeSet },
     commit: { branch: workBranch, messagePrefix: `${id}:`, instruction: commitInstruction },
     ...(codeContext ? { codeContext } : {}),
+    ...(handoffLedger ? { handoffLedger } : {}),
     report: {
       cwd: path.dirname(td),
       command: ['node', teamCli, 'ticket', 'report', '--id', id],
       kinds: ['ready', 'blocked'],
-      flags: ['--conclusion', '--gap', '--deliverable', '--atlas'],
+      flags: ['--conclusion', '--gap', '--deliverable', '--atlas', '--verified', '--dead-end', '--next-step', '--artifact'],
     },
     markdown: promptFile,
   };
@@ -327,7 +330,7 @@ export function workerPrompt({ ticketId, sessionTitle, promptFile, cwd, branch, 
  * @returns {{ok:boolean, pid?:number, log?:string, command?:string[], reason?:string, cwd?:string, model?:string, modelLabel?:string, modelVia?:string,
  *   modelNotPassed?:null|{model:string, reason:string, templateVia:string, note:string}}}
  */
-export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLabel, promptFile, brief, td, codeRepo, teamCli, dryRun = false, preview = false, links = [], model = null }) {
+export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLabel, promptFile, brief, td, codeRepo, teamCli, dryRun = false, preview = false, links = [], model = null, resumeSessionId = '', resumeNote = '' }) {
   const { template: command, via: templateVia } = headlessTemplate(host, hostCfg, model);
   const title = workerSessionTitle(sessionLabel, ticketId);
   const notLaunched = { title, status: 'not-launched' };
@@ -355,12 +358,13 @@ export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLa
   const briefFile = brief
     ? writeWorkerBrief({ ...brief, td, host, cwd: wt.cwd, branch: wt.branch, promptFile, teamCli })
     : null;
-  const prompt = briefFile
+  const basePrompt = briefFile
     ? briefPrompt({ ticketId, title, briefFile, promptFile })
     : workerPrompt({
       ticketId, sessionTitle: title, promptFile, cwd: wt.cwd, branch: wt.branch,
       teamRoot: path.dirname(td), teamCli,
     });
+  const prompt = resumeNote ? `${basePrompt}\n\n## 唤醒追记\n${clipOneLine(resumeNote, 200)}` : basePrompt;
   const pFile = path.join(runs, `${workerId}.prompt.md`);
   if (!preview) fs.writeFileSync(pFile, prompt, 'utf8');
   // 命令行参数只传一行指针：多行文本经 Windows cmd 传递会在换行处截断
@@ -376,6 +380,11 @@ export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLa
     tier: model?.tier || '',
     sessionTitle: title,
   };
+  const resumeCmd = resumeSessionId
+    ? buildResumeCommand(host, {
+      sessionId: resumeSessionId, cwd: wt.cwd, prompt: pointer, model: modelId, effort: model?.effort || '',
+    })
+    : null;
   const modelVia = modelLaunchVia(command, model);
   const modelNotPassed = modelVia === 'none'
     ? modelNotPassedNote({ model: modelId, host, templateVia })
@@ -385,12 +394,15 @@ export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLa
   // redirect. The launcher already owns stdin, so remove the literal redirect
   // arguments regardless of which host id owns the template.
   const legacyStdin = template.at(-2) === '<' && template.at(-1) === '{promptFile}';
-  const argv = cleanArgv(fill(legacyStdin ? template.slice(0, -2) : template, vars));
+  const argv = resumeCmd
+    ? resumeCmd
+    : cleanArgv(fill(legacyStdin ? template.slice(0, -2) : template, vars));
   const log = path.join(runs, `${workerId}.${host}.log`);
-  const viaStdin = legacyStdin || argv.at(-1) === '-';
+  const viaStdin = resumeCmd ? (argv.at(-1) === '-') : (legacyStdin || argv.at(-1) === '-');
   const record = { ok: true, host, ticketId, workerId, cwd: wt.cwd, branch: wt.branch, log,
     ...(wt.fallback ? { worktreeFallback: wt.fallback } : {}),
     ...(briefFile ? { briefFile } : {}),
+    ...(resumeCmd ? { resumedSessionId: resumeSessionId } : {}),
     model: modelId, modelLabel: model?.label || '', modelVia, modelProvider: model?.provider || '',
     /** 选中模型没能传给命令行时的说明（模板没有 {model}）；null 表示模型已传或本次没有选中模型 */
     modelNotPassed,

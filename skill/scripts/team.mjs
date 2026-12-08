@@ -55,6 +55,9 @@ import {
   scanAtlas,
   setAtlasEntry,
 } from '../../src/atlas.mjs';
+import { clearHostCooldown, listCooldowns } from '../../src/circuit-breaker.mjs';
+import { createFanoutGroup, listFanoutGroups, pickFanoutWinner } from '../../src/fanout.mjs';
+import { summarizeTelemetry } from '../../src/telemetry.mjs';
 import { waitForLiveWorkers } from '../../src/live-stream.mjs';
 import { digestTicket } from '../../src/writeback.mjs';
 import { syncSponsorHandoff } from '../../src/orchestrator.mjs';
@@ -179,6 +182,9 @@ function usage() {
   flasks [list|prune] [--into main] [--dry-run] [--include-external] [--json]    # 集中反应瓶工作树查看与抽真空回收
   inbox [peek|drain] [--force] [--json]                                          # 防冲刷审批屏障与合并回调收件箱
   atlas scan|status|set|check|context                                            # 原生轻量代码图谱 .team/atlas.jsonl
+  fanout [--slices a,b | --race N] | list | pick --group FO-001 --winner T-002   # 分片并行扇出与 Best-of-N 竞速
+  cooldowns [list|clear --host <id>] [--json]                                    # 宿主 429 熔断冷却状态与手动复位
+  telemetry [--json]                                                             # 静默实验遥测统计（.team/telemetry.jsonl）
   wait [--ids w1,w2] [--timeout-sec 600]                                         # 等待后台无头 Worker 完成（防宿主 Job Object 强杀）
 `);
 }
@@ -303,6 +309,9 @@ function cmdTicket(repo, args) {
       spawn: args.includes('--spawn'),
       launch: args.includes('--launch'),
       codeRepo: argVal(args, '--code-repo') || undefined,
+      seedTicketId: argVal(args, '--seed') || '',
+      maxWip: Number(argVal(args, '--max-wip')) || 0,
+      force: args.includes('--force'),
     });
     if (args.includes('--wait') && !args.includes('--dry-run') && proof.mode === 'headless' && proof.worker?.id) {
       const timeoutSec = Number(argVal(args, '--timeout-sec')) || 600;
@@ -312,13 +321,15 @@ function cmdTicket(repo, args) {
     if (!proof.ok) process.exitCode = 2;
     return;
   }
-  if (sub === 'relaunch') {
+  if (sub === 'relaunch' || sub === 'wake') {
     const r = relaunchTicket(repo, td, {
       ticketId: argVal(args, '--id'),
       dryRun: args.includes('--dry-run'),
       mode: argVal(args, '--mode') || '',
       model: argVal(args, '--model') || '',
       routerHost: argVal(args, '--router-host') || '',
+      resume: sub === 'wake' || args.includes('--resume'),
+      note: argVal(args, '--note') || '',
     });
     let waited = null;
     if (args.includes('--wait') && !args.includes('--dry-run') && r.ok && r.mode === 'headless') {
@@ -330,7 +341,9 @@ function cmdTicket(repo, args) {
     console.log(JSON.stringify({
       ok: r.ok, action: r.action, mode: r.mode, host: r.host, model: r.model || '', cwd: r.cwd, log: r.log,
       command: r.command, reason: r.reason, sessionTitle: r.sessionTitle, promptFile: r.promptFile,
-      briefFile: r.briefFile, subagent: r.subagent, ...(waited ? { waited } : {}),
+      briefFile: r.briefFile, subagent: r.subagent,
+      ...(r.resumedSessionId ? { resumedSessionId: r.resumedSessionId } : {}),
+      ...(waited ? { waited } : {}),
     }, null, 2));
     if (!r.ok) process.exitCode = 2;
     return;
@@ -362,6 +375,11 @@ function cmdTicket(repo, args) {
       stage: argVal(args, '--stage') || '',
       attention: argVal(args, '--attention') || null,
       atlas: argAll(args, '--atlas'),
+      verified: argAll(args, '--verified'),
+      deadEnds: argAll(args, '--dead-end'),
+      nextSteps: argAll(args, '--next-step'),
+      artifacts: argAll(args, '--artifact'),
+      sessionId: argVal(args, '--session-id') || '',
     });
     console.log(JSON.stringify({
       ok: true,
@@ -1040,6 +1058,7 @@ function cmdGit(repo, args) {
       gate: argVal(rest, '--gate') || '',
       message: argVal(rest, '--message') || '',
       bounce: rest.includes('--bounce'),
+      keepFlask: rest.includes('--keep-flask'),
       irreversible,
       maxDiverge: maxRaw === '' ? undefined : Number(maxRaw),
     });
@@ -1203,6 +1222,126 @@ function cmdAtlas(repo, args) {
   process.exitCode = 1;
 }
 
+function cmdFanout(repo, args) {
+  const td = requireTeam(repo);
+  if (!td) return;
+  const sub = args[0] && !args[0].startsWith('--') ? args[0] : 'run';
+  if (sub === 'list') {
+    console.log(JSON.stringify(listFanoutGroups(td), null, 2));
+    return;
+  }
+  if (sub === 'pick') {
+    const rest = args.slice(1);
+    const res = pickFanoutWinner(repo, td, {
+      groupId: argVal(rest, '--group'),
+      winnerTicketId: argVal(rest, '--winner'),
+      vacuumLosers: !rest.includes('--keep-losers'),
+    });
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+
+  const rest = sub === 'run' && args[0] === 'run' ? args.slice(1) : args;
+  const title = argVal(rest, '--title');
+  const goal = argVal(rest, '--goal') || '';
+  const slices = (argVal(rest, '--slices') || '').split(',').map((s) => s.trim()).filter(Boolean);
+  const raceN = Number(argVal(rest, '--race')) || 0;
+  if (!title || (!slices.length && raceN < 2)) {
+    console.error('usage: schlenk fanout --title "..." [--goal "..."] (--slices "a,b" | --race 2) [--host auto] [--mode auto|headless|subagent] [--dry-run] [--wait]');
+    process.exitCode = 1;
+    return;
+  }
+  const mode = slices.length ? 'shard' : 'race';
+  const items = slices.length
+    ? slices.map((slice, idx) => ({ idx: idx + 1, slice, paths: [slice] }))
+    : Array.from({ length: raceN }, (_, idx) => ({
+      idx: idx + 1,
+      slice: `race-${idx + 1}`,
+      paths: (argVal(rest, '--paths') || '').split(',').map((s) => s.trim()).filter(Boolean),
+    }));
+
+  const host = argVal(rest, '--host') || 'auto';
+  const dispatchMode = argVal(rest, '--mode') || '';
+  const dryRun = rest.includes('--dry-run');
+  const seedTicketId = argVal(rest, '--seed') || '';
+  const entries = [];
+  const load = {};
+  const usedRaceHosts = [];
+  const headlessWorkerIds = [];
+
+  for (const item of items) {
+    const baseOpts = {
+      title: `${title} [${item.slice}]`,
+      goal: mode === 'shard' ? `${goal ? goal + ' ' : ''}本分片目标：${item.slice}`.trim() : goal,
+      worker: `w-fo-${Date.now().toString(36).slice(-4)}-${item.idx}`,
+      session: `${title}-${item.slice}`,
+      host,
+      load,
+      mode: dispatchMode,
+      paths: item.paths,
+      seedTicketId,
+      dryRun,
+      force: true,
+      codeRepo: argVal(rest, '--code-repo') || undefined,
+    };
+    let proof;
+    if (mode === 'race' && host === 'auto' && usedRaceHosts.length) {
+      try {
+        proof = dispatchTicket(repo, td, { ...baseOpts, exclude: [...usedRaceHosts] });
+      } catch {
+        proof = dispatchTicket(repo, td, baseOpts);
+      }
+    } else {
+      proof = dispatchTicket(repo, td, baseOpts);
+    }
+    if (proof.host) {
+      load[proof.host] = (load[proof.host] || 0) + 1;
+      if (mode === 'race') usedRaceHosts.push(proof.host);
+    }
+    if (proof.mode === 'headless' && proof.worker?.id) headlessWorkerIds.push(proof.worker.id);
+    entries.push({
+      ticketId: proof.ticket.id,
+      workerId: proof.worker.id,
+      host: proof.host,
+      mode: proof.mode,
+      slice: item.slice,
+      branch: proof.headless?.branch || proof.subagent?.branch || '',
+      cwd: proof.headless?.cwd || proof.subagent?.cwd || '',
+    });
+  }
+
+  const group = dryRun ? { id: 'FO-DRY', mode, title, goal, status: 'dry-run', entries } : createFanoutGroup(td, { mode, title, goal, entries });
+  let waited = null;
+  if (rest.includes('--wait') && !dryRun && headlessWorkerIds.length) {
+    const timeoutSec = Number(argVal(rest, '--timeout-sec')) || 600;
+    waited = waitForLiveWorkers(td, { workerIds: headlessWorkerIds, timeoutMs: timeoutSec * 1000 });
+  }
+  console.log(JSON.stringify({ ok: true, group, ...(waited ? { waited } : {}) }, null, 2));
+}
+
+function cmdCooldowns(repo, args) {
+  const td = requireTeam(repo);
+  if (!td) return;
+  const sub = args[0] && !args[0].startsWith('--') ? args[0] : 'list';
+  if (sub === 'clear') {
+    const host = argVal(args.slice(1), '--host');
+    if (!host) {
+      console.error('usage: schlenk cooldowns clear --host <id>');
+      process.exitCode = 1;
+      return;
+    }
+    console.log(JSON.stringify(clearHostCooldown(td, host), null, 2));
+    return;
+  }
+  console.log(JSON.stringify({ ok: true, cooldowns: listCooldowns(td) }, null, 2));
+}
+
+function cmdTelemetry(repo) {
+  const td = requireTeam(repo);
+  if (!td) return;
+  console.log(JSON.stringify({ ok: true, telemetry: summarizeTelemetry(td) }, null, 2));
+}
+
 function main() {
   const args = process.argv.slice(2);
   const cmd = args[0];
@@ -1290,6 +1429,9 @@ function main() {
     if (cmd === 'flasks' || cmd === 'wt') return cmdFlasks(repo, args.slice(1));
     if (cmd === 'inbox') return cmdInbox(repo, args.slice(1));
     if (cmd === 'atlas') return cmdAtlas(repo, args.slice(1));
+    if (cmd === 'fanout') return cmdFanout(repo, args.slice(1));
+    if (cmd === 'cooldowns') return cmdCooldowns(repo, args.slice(1));
+    if (cmd === 'telemetry') return cmdTelemetry(repo, args.slice(1));
     if (cmd === 'wait') {
       const td = requireTeam(repo);
       if (!td) return;

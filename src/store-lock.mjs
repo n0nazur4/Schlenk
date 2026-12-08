@@ -100,6 +100,10 @@ export function withStoreLock(td, name, fn, { timeoutMs = 8000, staleMs = 30000 
       }
       acquired = true;
     } catch (err) {
+      if (err?.code === 'ENOENT') {
+        if (Date.now() >= deadline) throw err;
+        continue;
+      }
       if (err?.code !== 'EEXIST') throw err;
       let stale = false;
       try {

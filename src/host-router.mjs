@@ -16,6 +16,7 @@ import path from 'node:path';
 import { loadScores, classifyTask, historyFor, historyBoost, DEFAULT_SCORES } from './host-scores.mjs';
 import { loadHistory, recordSnapshots, burnFor } from './quota-history.mjs';
 import { DEFAULT_HEADLESS, modelLaunchVia } from './host-launch.mjs';
+import { checkHostCooldown } from './circuit-breaker.mjs';
 
 /** 默认宿主档案：tags 是擅长领域关键词，provider 对应 ai-pet 渠道 id。 */
 export const DEFAULT_HOSTS = {
@@ -614,6 +615,7 @@ export function routeHost({ td, text, paths = [], exclude = [], load = {}, quota
     // 1. 任务需要运行命令/测试时，canRun === false（如纯编辑模式）一票否决，防止交白卷。
     // 2. 当前宿主就是 routerHost 且窗口剩余比例 ≤ routerReservePercent（默认 15%）时，留给管理员自身会话，不再外派普通 Worker。
     let vetoReason = '';
+    const cooldown = td ? checkHostCooldown(td, id, { now }) : { blocked: false, state: 'closed', remainingSec: 0, reason: '' };
     if (needs.commands && host.harness?.canRun === false) {
       vetoReason = '任务需执行命令但宿主 canRun=false';
     } else if (
@@ -623,6 +625,10 @@ export function routeHost({ td, text, paths = [], exclude = [], load = {}, quota
       && (100 - quotaInfo.usedPercent) <= (cfg.routerReservePercent ?? 15)
     ) {
       vetoReason = `保留管理员宿主保底水位（余量 ${100 - quotaInfo.usedPercent}% ≤ ${cfg.routerReservePercent ?? 15}%）`;
+    } else if (cooldown.blocked) {
+      vetoReason = cooldown.remainingSec
+        ? `宿主熔断冷却中（剩余 ${cooldown.remainingSec}s：${cooldown.reason || '429'}）`
+        : (cooldown.reason || '宿主熔断冷却中');
     }
     const eligible = quotaInfo.state !== 'exhausted' && !vetoReason;
 
@@ -651,6 +657,7 @@ export function routeHost({ td, text, paths = [], exclude = [], load = {}, quota
       label: host.label,
       eligible,
       vetoReason: vetoReason || null,
+      cooldownState: cooldown.state,
       score: Math.round(score * 10) / 10,
       matched: cap.matched,
       quota: quotaInfo,

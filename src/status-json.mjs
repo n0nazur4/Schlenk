@@ -19,6 +19,8 @@ import { loadHosts, loadQuotaSnapshots, hostModelsView } from './host-router.mjs
 import { DEFAULT_HEADLESS } from './host-launch.mjs';
 import { peekInbox } from './inbox.mjs';
 import { reapKilledWorkers } from './live-stream.mjs';
+import { listCooldowns } from './circuit-breaker.mjs';
+import { summarizeTelemetry } from './telemetry.mjs';
 
 /** Board may use draft|pending_integrate; JSON contract is ready|in_progress|blocked|done|cancelled */
 function mapOrgState(state) {
@@ -218,6 +220,8 @@ export function buildStatusJson(repoRoot, teamDir) {
     },
     /** 防冲刷审批屏障与合并回调收件箱（加法字段，完全兼容 ToolPerch 既有 schema） */
     inbox: peekInbox(teamDir, { personQueue }),
+    cooldowns: listCooldowns(teamDir),
+    telemetry: summarizeTelemetry(teamDir),
     decision: decisionSnapshot(teamDir),
     /** 长说明在这些路径，不要把正文倒进聊天。 */
     longform,

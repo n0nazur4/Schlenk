@@ -35,6 +35,11 @@ import { loadCodex } from './codex-models.mjs';
 import { CODEX_FORK_TURNS, DO_NOT_FORK_TRANSCRIPT, DO_NOT_READ_SKILL, exclusiveSuffix, isRouterPack } from './exclusive-pack.mjs';
 import { PM_WORKER_REL, PM_WORKER_TYPE, loadZcode, workerAgentExists } from './zcode-models.mjs';
 import { takeoverLine } from '../adapters/aipet/handoff.mjs';
+import { checkWipGate } from './anti-tamper.mjs';
+import { claimHalfOpenProbe } from './circuit-breaker.mjs';
+import { loadLedger, updateLedger } from './handoff-ledger.mjs';
+import { loadLiveWorkers } from './live-stream.mjs';
+import { recordTelemetry } from './telemetry.mjs';
 
 const teamCli = fileURLToPath(new URL('../bin/team.mjs', import.meta.url));
 
@@ -253,6 +258,14 @@ function dispatchTicketInner(repo, td, opts = {}) {
   const preview = Boolean(opts.dryRun);
   const envNoProcess = process.env.TEAM_OPEN_DRY === '1';
   const noProcess = preview || envNoProcess;
+  if (!preview && !opts.force && !opts.reuseTicket) {
+    const wip = checkWipGate(td, { maxPendingReview: opts.maxWip });
+    if (wip.blocked) {
+      const err = new Error(wip.reason);
+      err.code = 'WIP_LIMIT';
+      throw err;
+    }
+  }
   const paths = Array.isArray(opts.paths) ? opts.paths.filter(Boolean) : [];
   const cfg = loadHosts(td);
   const explicitMode = String(opts.mode || '').trim().toLowerCase();
@@ -366,7 +379,11 @@ function dispatchTicketInner(repo, td, opts = {}) {
       t.assignment.host = host;
       t.hostHistory = [...(t.hostHistory || []), host];
     }
+    if (opts.seedTicketId) {
+      t.seedTicketId = String(opts.seedTicketId);
+    }
   });
+  if (opts.seedTicketId) assigned.seedTicketId = String(opts.seedTicketId);
 
   const promptHint = workerPromptHint({
     ticketId: ticket.id,
@@ -589,8 +606,16 @@ function dispatchTicketInner(repo, td, opts = {}) {
     ...(windowSpawn ? { window: { opened: windowSpawn.opened } } : {}),
   };
   if (!preview) {
+    if (host) claimHalfOpenProbe(td, host, ticket.id);
     if (headless) saveHeadlessLaunch(td, ticket.id, opts.codeRepo || repo, headless);
     saveTicketExecution(td, ticket.id, execution);
+    recordTelemetry(td, {
+      event: opts.reuseTicket ? 'reroute' : 'dispatch',
+      ticketId: ticket.id,
+      host,
+      mode,
+      model: finalModel.id || '',
+    });
   }
 
   reportTicket(td, {
@@ -836,7 +861,7 @@ export function rerouteTicket(repo, td, { ticketId, exclude = [], dryRun = false
  * subagent 模式不启动进程，只重新返回子智能体启动参数。
  * 模型默认沿用工单记录的模型（execution.model / assignment.model），--model <id> 可显式换。
  */
-export function relaunchTicket(repo, td, { ticketId, dryRun = false, mode = '', routerHost = '', model = '' } = {}) {
+export function relaunchTicket(repo, td, { ticketId, dryRun = false, mode = '', routerHost = '', model = '', resume = false, note = '' } = {}) {
   const store = loadTickets(td);
   const t = store.tickets.find((x) => x.id === ticketId);
   if (!t || !t.assignment) {
@@ -861,7 +886,13 @@ export function relaunchTicket(repo, td, { ticketId, dryRun = false, mode = '', 
   const keepRecorded = !modelId && recorded && findHostModel(hostCfg, recorded);
   const selected = selectModel(hostCfg, t.assignment.tier || tierInfo.tier, { modelId: modelId || (keepRecorded ? recorded : '') });
   const codeRepo = t.execution?.codeRepo || t.launch?.codeRepo || repo;
+  if (!dryRun && note) {
+    try { updateLedger(td, ticketId, { nextSteps: [note] }); } catch { /* non-fatal */ }
+  }
   const brief = { ticket: t, writeSet };
+  const resumeSessionId = resume
+    ? (loadLedger(td, ticketId).lastSessionId || loadLiveWorkers(td).workers?.[workerId]?.sessionId || '')
+    : '';
 
   if (want === 'subagent') {
     const res = launchSubagent({
@@ -931,6 +962,8 @@ export function relaunchTicket(repo, td, { ticketId, dryRun = false, mode = '', 
     dryRun: noProcess,
     preview: Boolean(dryRun),
     links: cfg.worktreeLinks || [],
+    resumeSessionId,
+    resumeNote: note,
   });
   if (!dryRun && res.ok) {
     saveHeadlessLaunch(td, ticketId, codeRepo, res);
@@ -939,14 +972,21 @@ export function relaunchTicket(repo, td, { ticketId, dryRun = false, mode = '', 
       host,
       model: res.model || selected.id || '',
       ...(res.model ? { modelLabel: res.modelLabel || '', modelTier: res.tier || '', modelProvider: res.modelProvider || '' } : {}),
-      reason: 'relaunch',
+      reason: resume ? 'wake' : 'relaunch',
       promptFile,
       briefFile: res.briefFile,
       codeRepo,
       at: nowIso(),
       headless: { cwd: res.cwd, branch: res.branch, log: res.log || '' },
     });
-    reportTicket(td, { ticketId, kind: 'note', summary: `relaunch ${host} in ${res.cwd || '?'}`.slice(0, 200) });
+    reportTicket(td, { ticketId, kind: 'note', summary: `${resume ? 'wake' : 'relaunch'} ${host} in ${res.cwd || '?'}`.slice(0, 200) });
+    recordTelemetry(td, {
+      event: resume ? 'wake' : 'relaunch',
+      ticketId,
+      host,
+      model: res.model || selected.id || '',
+      resumed: Boolean(res.resumedSessionId),
+    });
   }
-  return { ...res, action: 'ticket.relaunch', mode: 'headless', host };
+  return { ...res, action: resume ? 'ticket.wake' : 'ticket.relaunch', mode: 'headless', host };
 }

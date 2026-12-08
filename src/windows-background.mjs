@@ -16,6 +16,9 @@ import { parseWorkerStreamLine, updateLiveWorker } from './live-stream.mjs';
 import { loadTickets, reportTicket } from './router.mjs';
 import { isQuotaError } from './host-router.mjs';
 import { clipOneLine } from './writeback.mjs';
+import { updateLedger } from './handoff-ledger.mjs';
+import { recordHostFailure } from './circuit-breaker.mjs';
+import { recordTelemetry } from './telemetry.mjs';
 
 function findCommand(command) {
   const extensions = path.extname(command).match(/^\.(com|exe|bat|cmd)[. ]*$/iu)
@@ -69,6 +72,10 @@ function synthesizeWatchdogReport({ td, ticketId, host, code, tailText, lastErro
 
     const combined = `${lastError || ''}\n${tailText || ''}`;
     if (isQuotaError(combined)) {
+      if (host) {
+        recordHostFailure(td, host, { reason: clipOneLine(lastError || 'watchdog 429/403', 160) });
+        recordTelemetry(td, { event: 'cooldown_open', host, ticketId, reason: 'watchdog-quota' });
+      }
       reportTicket(td, {
         ticketId,
         kind: 'blocked',
@@ -105,10 +112,25 @@ function runWorker({ argv, promptFile, log, td = '', ticketId = '', workerId = '
   let phase = 'starting';
   let lastAction = '启动宿主进程';
   let tokensUsed = null;
+  let sessionId = '';
+  const recentActions = [];
   let lastError = '';
   let recentTail = '';
   let lastFlushAt = 0;
   let lineBuf = '';
+
+  function persistWorkerLedger() {
+    if (!td || !ticketId) return;
+    try {
+      if (!fs.existsSync(path.join(td, 'tickets.json'))) return;
+      updateLedger(td, ticketId, {
+        ...(host ? { lastHost: host } : {}),
+        ...(sessionId ? { lastSessionId: sessionId } : {}),
+        recentActions,
+        ...(lastError ? { failureReason: clipOneLine(lastError, 200) } : {}),
+      });
+    } catch { /* non-fatal */ }
+  }
 
   function flushLive(extra = {}, force = false) {
     if (!td || !workerId) return;
@@ -126,6 +148,7 @@ function runWorker({ argv, promptFile, log, td = '', ticketId = '', workerId = '
         phase,
         lastAction,
         tokensUsed,
+        ...(sessionId ? { sessionId } : {}),
         startedAt,
         heartbeatAt: now,
         ...extra,
@@ -143,8 +166,16 @@ function runWorker({ argv, promptFile, log, td = '', ticketId = '', workerId = '
     for (const line of parts) {
       const parsed = parseWorkerStreamLine(line);
       if (!parsed) continue;
+      if (parsed.sessionId && parsed.sessionId !== sessionId) { sessionId = String(parsed.sessionId); dirty = true; }
       if (parsed.phase) { phase = parsed.phase; dirty = true; }
-      if (parsed.action) { lastAction = parsed.action; dirty = true; }
+      if (parsed.action) {
+        lastAction = parsed.action;
+        if (recentActions.at(-1) !== parsed.action) {
+          recentActions.push(parsed.action);
+          if (recentActions.length > 8) recentActions.shift();
+        }
+        dirty = true;
+      }
       if (parsed.tokensUsed != null) { tokensUsed = parsed.tokensUsed; dirty = true; }
       if (parsed.errorHint) lastError = parsed.errorHint;
     }
@@ -177,6 +208,7 @@ function runWorker({ argv, promptFile, log, td = '', ticketId = '', workerId = '
     child.stdin.end(prompt);
     child.on('error', (err) => {
       report(err);
+      persistWorkerLedger();
       flushLive({ state: 'exited', phase: 'failed', exitCode: 1, exitedAt: Date.now(), lastAction: clipOneLine(err.message, 100) }, true);
       synthesizeWatchdogReport({ td, ticketId, host, code: 1, tailText: recentTail, lastError });
     });
@@ -184,6 +216,7 @@ function runWorker({ argv, promptFile, log, td = '', ticketId = '', workerId = '
       if (lineBuf) tapChunk('\n');
       if (code) process.exitCode = code;
       const exitCode = code ?? 0;
+      persistWorkerLedger();
       flushLive({
         state: 'exited',
         phase: exitCode === 0 ? 'completed' : 'failed',
@@ -195,6 +228,7 @@ function runWorker({ argv, promptFile, log, td = '', ticketId = '', workerId = '
     });
   } catch (error) {
     report(error);
+    persistWorkerLedger();
     flushLive({ state: 'exited', phase: 'failed', exitCode: 1, exitedAt: Date.now(), lastAction: clipOneLine(error.message, 100) }, true);
     synthesizeWatchdogReport({ td, ticketId, host, code: 1, tailText: recentTail, lastError });
     output.end();

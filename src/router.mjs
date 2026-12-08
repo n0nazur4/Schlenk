@@ -13,6 +13,10 @@ import { assertOneLine, stageForKind } from './writeback.mjs';
 import { atomicWriteJson, withStoreLock } from './store-lock.mjs';
 import { enqueueCallback } from './inbox.mjs';
 import { mergeAtlasNotes, parseAtlasNotes } from './atlas.mjs';
+import { parseLedgerFlags, updateLedger } from './handoff-ledger.mjs';
+import { recordHostFailure, recordHostSuccess } from './circuit-breaker.mjs';
+import { isQuotaError } from './host-router.mjs';
+import { recordTelemetry } from './telemetry.mjs';
 
 export const REPORT_KINDS = Object.freeze([
   'progress',
@@ -219,8 +223,14 @@ export function reportTicket(td, {
   deliverable,
   stage,
   atlas,
+  verified,
+  deadEnds,
+  nextSteps,
+  artifacts,
+  sessionId,
 } = {}) {
   const parsedAtlas = parseAtlasNotes(atlas);
+  const parsedLedger = parseLedgerFlags({ verified, deadEnds, nextSteps, artifacts });
   const kind = REPORT_KIND_ALIASES[rawKind] || rawKind;
   if (!ticketId || !kind) {
     const err = new Error('report requires --id and --kind');
@@ -282,6 +292,38 @@ export function reportTicket(td, {
       host: result.ticket.assignment?.host || '',
       source: 'worker',
     });
+  }
+
+  const assignedHost = result.ticket.assignment?.host || result.ticket.execution?.host || '';
+  const hasLedgerPayload = Boolean(
+    parsedLedger.verified.length || parsedLedger.deadEnds.length
+    || parsedLedger.nextSteps.length || parsedLedger.artifacts.length || sessionId,
+  );
+  if (hasLedgerPayload || kind === 'blocked' || kind === 'failed') {
+    try {
+      updateLedger(td, result.ticket.id, {
+        ...parsedLedger,
+        ...(assignedHost ? { lastHost: assignedHost } : {}),
+        ...(result.ticket.execution?.model ? { lastModel: result.ticket.execution.model } : {}),
+        ...(sessionId ? { lastSessionId: String(sessionId) } : {}),
+        ...((kind === 'blocked' || kind === 'failed') && (oneGap || oneConclusion)
+          ? { failureReason: oneGap || oneConclusion }
+          : {}),
+      });
+    } catch { /* non-fatal */ }
+  }
+  if (assignedHost) {
+    if (kind === 'ready' || kind === 'done') {
+      try { recordHostSuccess(td, assignedHost); } catch { /* non-fatal */ }
+    } else if (kind === 'blocked' && isQuotaError(`${oneGap} ${oneConclusion}`)) {
+      try {
+        recordHostFailure(td, assignedHost, { reason: oneGap || oneConclusion || '429/quota' });
+        recordTelemetry(td, { event: 'cooldown_open', host: assignedHost, ticketId: result.ticket.id, reason: 'report-quota' });
+      } catch { /* non-fatal */ }
+    }
+  }
+  if (kind !== 'note') {
+    recordTelemetry(td, { event: 'report', kind, host: assignedHost, ticketId: result.ticket.id });
   }
   return result;
 }
