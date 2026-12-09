@@ -118,3 +118,45 @@ test('_install.mjs --skill alone (no host) exits 0 and accepts pm', () => {
   assert.ok(fs.existsSync(path.join(home, '.codex', 'skills', 'pm')));
   assert.ok(fs.existsSync(path.join(home, '.dsh', 'skills', 'pm')));
 });
+
+test('_install.mjs aliases pm|schlenk|slk|project-team collapse to one pm entry', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-skill-alias-'));
+  const skills = path.join(home, '.codex', 'skills');
+  fs.mkdirSync(skills, { recursive: true });
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  for (const alias of ['schlenk', 'slk', 'project-team', 'pm']) {
+    const r = spawnSync(process.execPath, [install, '--host', 'codex', '--skill', alias], {
+      encoding: 'utf8',
+      env,
+    });
+    assert.equal(r.status, 0, `${alias}: ${r.stderr || r.stdout}`);
+  }
+  const names = fs.readdirSync(skills).sort();
+  assert.deepEqual(names, ['pm']);
+  assert.equal(fs.realpathSync(path.join(skills, 'pm')), fs.realpathSync(skillSrc));
+});
+
+test('_install.mjs prunes stale alias junctions but keeps custom skill dirs', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'pm-skill-prune-'));
+  const skills = path.join(home, '.codex', 'skills');
+  fs.mkdirSync(skills, { recursive: true });
+  const env = { ...process.env, HOME: home, USERPROFILE: home };
+  const type = process.platform === 'win32' ? 'junction' : 'dir';
+  fs.symlinkSync(skillSrc, path.join(skills, 'schlenk'), type);
+  fs.symlinkSync(skillSrc, path.join(skills, 'slk'), type);
+  const custom = path.join(skills, 'project-team');
+  fs.mkdirSync(custom, { recursive: true });
+  fs.writeFileSync(path.join(custom, 'SKILL.md'), '# custom\n');
+  const unrelatedTarget = fs.mkdtempSync(path.join(os.tmpdir(), 'other-skill-'));
+  fs.writeFileSync(path.join(unrelatedTarget, 'SKILL.md'), '# other\n');
+  fs.symlinkSync(unrelatedTarget, path.join(skills, 'takeover'), type);
+
+  const r = spawnSync(process.execPath, [install, '--host', 'codex', '--skill', 'schlenk'], {
+    encoding: 'utf8',
+    env,
+  });
+  assert.equal(r.status, 0, r.stderr || r.stdout);
+  assert.deepEqual(fs.readdirSync(skills).sort(), ['pm', 'project-team', 'takeover']);
+  assert.equal(fs.readFileSync(path.join(custom, 'SKILL.md'), 'utf8'), '# custom\n');
+  assert.equal(fs.realpathSync(path.join(skills, 'takeover')), fs.realpathSync(unrelatedTarget));
+});
