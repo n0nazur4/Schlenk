@@ -1,0 +1,99 @@
+{
+  "ticket": "T-007",
+  "at": "2026-12-09T16:03:17.3356153Z",
+  "sourceCommit": "300b4680d70bec12e8ad0724ad4732ea8369393e",
+  "sourceBranch": "team/w-m-Codex-PM-4fe9c5",
+  "npmPackage": "C:\\Users\\31557\\AppData\\Roaming\\npm\\node_modules\\schlenk",
+  "npmVersion": "0.5.1",
+  "rollback": {
+    "backupPath": "C:\\Users\\31557\\AppData\\Local\\Temp\\schlenk-T-007-rollback\\_install.mjs.pre-T-007.bak",
+    "preSha256": "185E3B8FD929436CCCBA5C6F54509AB2618CBC0904F10032C7E5FD4630B7ADE3",
+    "rollbackProbeOk": true,
+    "fixedSha256": "096533D83CAEAE07C8932F82347E90A9C61EB6F8F4C793772D68AD8DD7106ACF",
+    "note": "backup kept; fixed installer re-applied after successful rollback probe"
+  },
+  "deploy": {
+    "host": "codex",
+    "aliasesRun": [
+      "pm",
+      "schlenk",
+      "slk"
+    ],
+    "installer": "C:\\Users\\31557\\AppData\\Roaming\\npm\\node_modules\\schlenk\\adapters\\_install.mjs",
+    "log": "C:\\Users\\31557\\AppData\\Local\\Temp\\schlenk-T-007-rollback\\deploy-runs.log"
+  },
+  "verification": {
+    "codexSkillsDir": "C:\\Users\\31557\\.codex\\skills",
+    "onlyOneNpmPmEntry": true,
+    "noAliasFolders": true,
+    "customSkillsIntact": true,
+    "pmTarget": "C:\\Users\\31557\\AppData\\Roaming\\npm\\node_modules\\schlenk\\skill",
+    "entries": [
+      {
+        "name": ".system",
+        "linkType": "",
+        "target": null,
+        "kind": "dir"
+      },
+      {
+        "name": "lieflat-less-ai-tone",
+        "linkType": "SymbolicLink",
+        "target": "C:\\Users\\31557\\.skills-manager\\skills\\lieflat-less-ai-tone",
+        "kind": "link"
+      },
+      {
+        "name": "natural-writing",
+        "linkType": "SymbolicLink",
+        "target": "C:\\Users\\31557\\.skills-manager\\skills\\natural-writing",
+        "kind": "link"
+      },
+      {
+        "name": "parts-workbench-shopping",
+        "linkType": "",
+        "target": null,
+        "kind": "dir"
+      },
+      {
+        "name": "pm",
+        "linkType": "Junction",
+        "target": "C:\\Users\\31557\\AppData\\Roaming\\npm\\node_modules\\schlenk\\skill",
+        "kind": "link"
+      },
+      {
+        "name": "ppt-master",
+        "linkType": "",
+        "target": null,
+        "kind": "dir"
+      },
+      {
+        "name": "takeover",
+        "linkType": "",
+        "target": null,
+        "kind": "dir"
+      },
+      {
+        "name": "visual-style",
+        "linkType": "SymbolicLink",
+        "target": "C:\\Users\\31557\\.skills-manager\\skills\\visual-style",
+        "kind": "link"
+      },
+      {
+        "name": "web-design-engineer",
+        "linkType": "",
+        "target": null,
+        "kind": "dir"
+      }
+    ],
+    "customExpected": [
+      ".system",
+      "lieflat-less-ai-tone",
+      "natural-writing",
+      "parts-workbench-shopping",
+      "ppt-master",
+      "takeover",
+      "visual-style",
+      "web-design-engineer"
+    ]
+  },
+  "pass": true
+}
