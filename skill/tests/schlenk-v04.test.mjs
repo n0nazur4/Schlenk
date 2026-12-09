@@ -19,7 +19,7 @@
  *    - `canRun: false` hard veto on command/test tasks
  *    - `routerHost` 15% safety reserve watermark
  *    - Expiring window (<60m) arbitrage boost
- *    - `_install.mjs --host antigravity --skill schlenk` links into `~/.agents/skills/schlenk`
+ *    - `_install.mjs --host antigravity --skill schlenk` links into `~/.agents/skills/pm` (aliases collapse)
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -332,7 +332,7 @@ test('Schlenk 3D routing funnel & Antigravity adapter: canRun veto, routerHost r
   const cursorEntry = routed.ranking.find((r) => r.host === 'cursor');
   assert.ok(cursorEntry.signals.some((s) => s.startsWith('临期套利[')));
 
-  // 2. Antigravity skill adapter installs both `pm` and `schlenk` into `<HOME>/.agents/skills/`
+  // 2. Antigravity skill adapter: `--skill schlenk` still installs the single `pm` entry
   const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'schlenk-agy-home-'));
   t.after(() => fs.rmSync(fakeHome, { recursive: true, force: true }));
   const inst = spawnSync(process.execPath, [installCli, '--host', 'antigravity', '--skill', 'schlenk'], {
@@ -340,5 +340,8 @@ test('Schlenk 3D routing funnel & Antigravity adapter: canRun veto, routerHost r
     env: { ...process.env, HOME: fakeHome, USERPROFILE: fakeHome },
   });
   assert.equal(inst.status, 0, inst.stderr || inst.stdout);
-  assert.ok(fs.existsSync(path.join(fakeHome, '.agents', 'skills', 'schlenk', 'SKILL.md')));
+  const skillsRoot = path.join(fakeHome, '.agents', 'skills');
+  assert.ok(fs.existsSync(path.join(skillsRoot, 'pm', 'SKILL.md')));
+  assert.equal(fs.existsSync(path.join(skillsRoot, 'schlenk')), false);
+  assert.deepEqual(fs.readdirSync(skillsRoot).sort(), ['pm']);
 });

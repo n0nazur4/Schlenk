@@ -1,10 +1,10 @@
 # Antigravity Adapter (Schlenk)
 
-将 `pm` / `schlenk` 技能安装到 Antigravity 全局技能目录（`~/.agents/skills/`），并可在目标项目写入 `AGENTS.md` 协作块：
+将 PM 技能安装到 Antigravity 全局技能目录（`~/.agents/skills/pm`）。`pm` / `schlenk` / `slk` 是同一入口的别名，重复部署只会留下一个 `pm`：
 
 ```powershell
 node adapters/_install.mjs --host antigravity --skill pm
-node adapters/_install.mjs --host antigravity --skill schlenk
+node adapters/_install.mjs --host antigravity --skill schlenk   # 仍安装为 pm
 ```
 
 在 Antigravity 中作为 Router 运行时，建议在项目 `.team/hosts.json` 设置：

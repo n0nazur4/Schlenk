@@ -3,12 +3,15 @@
  * Install host adapter block and/or skill package.
  *
  *   node adapters/_install.mjs --host <host> --repo <product-repo>
- *   node adapters/_install.mjs --host <host> --skill [pm|project-team]
+ *   node adapters/_install.mjs --host <host> --skill [pm|project-team|schlenk|slk]
  *   node adapters/_install.mjs --skill pm                 # link pm into all known host skills dirs
  *   node adapters/_install.mjs --host <host> --repo <r> --skill pm
  *   node adapters/_install.mjs --upgrade --repo <product> [--pm-cli <cli>] [--rollback] [--dry-run]
  *
- * Hosts: generic | cursor | codex | claude-code | zcode | dsh
+ * --skill aliases (pm|project-team|schlenk|slk) always deploy as a single folder name `pm`.
+ * Stale alias junctions that point at this package's skill/ are pruned; custom skill dirs are kept.
+ *
+ * Hosts: generic | cursor | codex | claude-code | zcode | dsh | antigravity
  *
  * --upgrade installs a dual-CLI bridge for existing product repos (keeps legacy tools + D-024/D-025).
  * It does not overwrite board JSON. Prefer this over copying skill/scripts into .team/tools.
@@ -80,15 +83,46 @@ const HOSTS = {
 function usage() {
   console.error(`Usage:
   node adapters/_install.mjs --skill pm
-  node adapters/_install.mjs --host <${Object.keys(HOSTS).join('|')}> [--repo <path>] [--skill [pm|project-team]]
+  node adapters/_install.mjs --host <${Object.keys(HOSTS).join('|')}> [--repo <path>] [--skill [pm|project-team|schlenk|slk]]
   node adapters/_install.mjs --upgrade --repo <path> [--pm-cli <cli>] [--rollback] [--dry-run] [--json]`);
 }
 
 function resolveSkillName(raw) {
   if (raw === true || raw === undefined) return DEFAULT_SKILL;
-  if (typeof raw === 'string' && SKILL_ALIASES.has(raw)) return raw;
-  console.error(`Unknown skill name: ${raw} (expected pm|project-team|schlenk|slk)`);
+  if (typeof raw === 'string' && SKILL_ALIASES.has(raw)) return DEFAULT_SKILL;
+  console.error(`Unknown skill name: ${raw} (expected pm|project-team|schlenk|slk → installs as ${DEFAULT_SKILL})`);
   process.exit(2);
+}
+
+function sameSkillTarget(candidate) {
+  try {
+    return fs.realpathSync(candidate) === fs.realpathSync(skillSrc);
+  } catch {
+    return false;
+  }
+}
+
+/** Drop alias junctions that point at this package; keep custom dirs and unrelated links. */
+function pruneAliasLinks(skillsRoot, keepName = DEFAULT_SKILL) {
+  const removed = [];
+  for (const alias of SKILL_ALIASES) {
+    if (alias === keepName) continue;
+    const dest = path.join(skillsRoot, alias);
+    const st = fs.lstatSync(dest, { throwIfNoEntry: false });
+    if (!st) continue;
+    if (!st.isSymbolicLink()) {
+      console.log(`[adapters] keep custom skill dir ${dest}`);
+      continue;
+    }
+    if (!sameSkillTarget(dest)) {
+      console.log(`[adapters] keep unrelated link ${dest}`);
+      continue;
+    }
+    fs.unlinkSync(dest);
+    removed.push(dest);
+    console.log(`[adapters] pruned alias junction ${dest}`);
+  }
+  return removed;
 }
 
 function writeSnippet(host, repo) {
@@ -133,7 +167,9 @@ function deploySkill(host, skillName = DEFAULT_SKILL) {
   const root = conf.skillsDir();
   fs.mkdirSync(root, { recursive: true });
   const dest = path.join(root, skillName);
-  return linkSkillDir(dest);
+  const linked = linkSkillDir(dest);
+  pruneAliasLinks(root, skillName);
+  return linked;
 }
 
 function deploySkillAllHosts(skillName) {
