@@ -153,8 +153,19 @@ test('Schlenk v0.5 Cognitive Handoff Ledger & --seed Fork & Dormant Resume (tick
   assert.equal(wakeOut.resumedSessionId, '01a25542-dead-beef');
   assert.deepEqual(wakeOut.command, ['codex', 'exec', 'resume', '--json', '01a25542-dead-beef', '-']);
 
-  // Reroute inherits ledger into brief.handoffLedger
-  const rerouted = rerouteTicket(dir, td, { ticketId: tid1, exclude: ['codex'], mode: 'headless' });
+  // Reroute inherits ledger into brief.handoffLedger.
+  // Direct in-process reroute does not inherit runSlk's child env, so pin dry-run
+  // here to keep Cursor/Codex from launching a real host.
+  const prevDry = process.env.TEAM_OPEN_DRY;
+  process.env.TEAM_OPEN_DRY = '1';
+  let rerouted;
+  try {
+    rerouted = rerouteTicket(dir, td, { ticketId: tid1, exclude: ['codex'], mode: 'headless' });
+  } finally {
+    if (prevDry === undefined) delete process.env.TEAM_OPEN_DRY;
+    else process.env.TEAM_OPEN_DRY = prevDry;
+  }
+  assert.equal(rerouted.noProcess, true, 'in-process reroute must stay dry and skip real hosts');
   const rerouteBrief = JSON.parse(fs.readFileSync(rerouted.worker.briefFile, 'utf8'));
   assert.ok(rerouteBrief.handoffLedger.verified.includes('app.mjs 导出签名已对齐'));
   assert.ok(rerouteBrief.handoffLedger.deadEnds.includes('正则方案回溯超时'));
@@ -205,12 +216,14 @@ test('Schlenk v0.5 Anti-Tamper, WIP Gate & Fanout Racing with Vacuum Cleanup', (
   const env = { TEAM_OPEN_DRY: '1', TEAM_QUOTA_FILE: path.join(workspace, 'no-quota.json') };
   assert.equal(runSlk(repo, ['init'], env).status, 0);
   const td = path.join(repo, '.team');
-  fs.writeFileSync(path.join(td, 'hosts.json'), JSON.stringify({
-    hosts: {
-      cursor: { tags: ['code'], parallel: 2, headless: [process.execPath, '-e', 'process.exit(0)'] },
-      dsh: { tags: ['code'], parallel: 2, headless: [process.execPath, '-e', 'process.exit(0)'] },
-    },
-  }));
+  const fakeHeadless = [process.execPath, '-e', 'process.exit(0)'];
+  const fakeHosts = Object.fromEntries(
+    ['codex', 'cursor', 'zcode', 'dsh', 'claude', 'gemini', 'antigravity'].map((id) => [
+      id,
+      { tags: ['code'], parallel: 2, headless: fakeHeadless },
+    ]),
+  );
+  fs.writeFileSync(path.join(td, 'hosts.json'), JSON.stringify({ hosts: fakeHosts }));
   assert.equal(runSlk(repo, ['intake', '--goal', 'v0.5全流程测试', '--accept', '通过', '--verdict', 'do'], env).status, 0);
   assert.equal(runSlk(repo, ['modules', 'plan', '--id', 'm-tamper', '--title', '篡改测试门禁验证', '--deliverable', 'src/a.mjs'], env).status, 0);
   assert.equal(runSlk(repo, ['confirm'], env).status, 0);
@@ -219,7 +232,16 @@ test('Schlenk v0.5 Anti-Tamper, WIP Gate & Fanout Racing with Vacuum Cleanup', (
   const dMod = runSlk(repo, ['modules', 'dispatch', '--host', 'cursor', '--mode', 'headless'], { ...env, TEAM_OPEN_DRY: '0' });
   assert.equal(dMod.status, 0, dMod.stderr || dMod.stdout);
   const dModOut = JSON.parse(dMod.stdout);
+  assert.equal(dModOut.dispatched[0].headless?.ok, true);
   const tidTamper = dModOut.dispatched[0].ticketId;
+  const hostsCfg = JSON.parse(fs.readFileSync(path.join(td, 'hosts.json'), 'utf8'));
+  assert.equal(hostsCfg.hosts.cursor.headless[0], process.execPath, 'tamper flask must launch the fake node host');
+  for (const [id, host] of Object.entries(hostsCfg.hosts)) {
+    assert.equal(host.headless[0], process.execPath, `${id} must not keep a real AI CLI template`);
+  }
+  const launched = JSON.parse(fs.readFileSync(path.join(td, 'tickets.json'), 'utf8')).tickets.find((x) => x.id === tidTamper);
+  assert.equal(launched.launch?.ok, true);
+  assert.match(String(launched.launch?.log || ''), /\.cursor\.log$/);
   const brief = JSON.parse(fs.readFileSync(dModOut.dispatched[0].briefFile, 'utf8'));
   const flaskCwd = brief.workspace.cwd;
   fs.writeFileSync(path.join(flaskCwd, 'tests', 'core.test.mjs'), [
@@ -259,6 +281,13 @@ test('Schlenk v0.5 Anti-Tamper, WIP Gate & Fanout Racing with Vacuum Cleanup', (
   assert.equal(group.mode, 'race');
   assert.equal(group.entries.length, 2);
   assert.notEqual(group.entries[0].host, group.entries[1].host);
+  const raceTickets = JSON.parse(fs.readFileSync(path.join(td, 'tickets.json'), 'utf8')).tickets;
+  for (const entry of group.entries) {
+    const ticket = raceTickets.find((x) => x.id === entry.ticketId);
+    assert.equal(ticket.launch?.ok, true, `${entry.ticketId} should launch the fixture host`);
+    assert.match(String(ticket.launch?.log || ''), new RegExp(`\\.${entry.host}\\.log$`));
+    assert.equal(hostsCfg.hosts[entry.host].headless[0], process.execPath, `${entry.host} must stay on the fake node host`);
+  }
   const [winner, loser] = group.entries;
   assert.ok(fs.existsSync(loser.cwd));
 

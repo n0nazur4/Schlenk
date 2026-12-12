@@ -27,7 +27,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 
 import {
@@ -178,6 +178,41 @@ test('Schlenk store-lock: 6 concurrent child processes reporting simultaneously 
   const inbox = JSON.parse(fs.readFileSync(path.join(dir, '.team', 'inbox.json'), 'utf8'));
   assert.equal(inbox.items.length, 6, 'all 6 concurrent inbox callbacks must survive');
   assert.equal(fs.existsSync(path.join(dir, '.team', '.locks')), false, 'empty .locks dir cleaned up after unlock');
+});
+
+test('Schlenk store-lock: 6 processes creating .locks together keep a single counter without lost updates', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'schlenk-lock-mkdir-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10 }));
+  const td = path.join(dir, '.team');
+  fs.mkdirSync(td, { recursive: true });
+  const counterFile = path.join(td, 'counter.txt');
+  fs.writeFileSync(counterFile, '0\n', 'utf8');
+  const lockModule = pathToFileURL(path.join(root, 'src', 'store-lock.mjs')).href;
+  const worker = path.join(dir, 'lock-worker.mjs');
+  fs.writeFileSync(worker, [
+    "import fs from 'node:fs';",
+    `import { withStoreLock } from ${JSON.stringify(lockModule)};`,
+    'const td = process.argv[2];',
+    'const counterFile = process.argv[3];',
+    'for (let i = 0; i < 15; i += 1) {',
+    "  withStoreLock(td, 'counter', () => {",
+    "    const n = Number(fs.readFileSync(counterFile, 'utf8')) || 0;",
+    "    fs.writeFileSync(counterFile, String(n + 1) + '\\n', 'utf8');",
+    '  }, { timeoutMs: 15000 });',
+    '}',
+  ].join('\n'));
+
+  const procs = Array.from({ length: 6 }, () => new Promise((resolve, reject) => {
+    const p = spawn(process.execPath, [worker, td, counterFile], { windowsHide: true, stdio: 'pipe' });
+    let err = '';
+    p.stderr.on('data', (d) => { err += d; });
+    p.on('error', reject);
+    p.on('close', (code) => resolve({ code, err }));
+  }));
+  const outcomes = await Promise.all(procs);
+  for (const o of outcomes) assert.equal(o.code, 0, o.err);
+  assert.equal(Number(fs.readFileSync(counterFile, 'utf8')), 90, '6 processes x 15 increments must not lose updates');
+  assert.equal(fs.existsSync(path.join(td, '.locks')), false, 'empty .locks dir cleaned up after unlock');
 });
 
 test('Schlenk approval barrier & inbox coalescing: blocks callback preemption until sponsor ask is resolved', (t) => {

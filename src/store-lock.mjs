@@ -26,6 +26,27 @@ export function sleepSync(ms) {
   }
 }
 
+/** Create `<td>/.locks`, retrying Windows races where recursive mkdir reports EPERM/EEXIST. */
+function ensureLocksDir(locksDir) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < 8; attempt += 1) {
+    try {
+      fs.mkdirSync(locksDir, { recursive: true });
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (!['EPERM', 'EEXIST', 'EACCES', 'EBUSY'].includes(err?.code)) throw err;
+      try {
+        if (fs.existsSync(locksDir) && fs.statSync(locksDir).isDirectory()) return;
+      } catch {
+        // Directory vanished between existsSync and statSync; retry.
+      }
+      sleepSync(4 * (attempt + 1));
+    }
+  }
+  if (lastErr) throw lastErr;
+}
+
 export function isProcessAlive(pid) {
   const n = Number(pid);
   if (!Number.isInteger(n) || n <= 0) return false;
@@ -90,7 +111,7 @@ export function withStoreLock(td, name, fn, { timeoutMs = 8000, staleMs = 30000 
   let attempt = 0;
 
   while (!acquired) {
-    fs.mkdirSync(locksDir, { recursive: true });
+    ensureLocksDir(locksDir);
     try {
       const fd = fs.openSync(lockFile, 'wx');
       try {
@@ -104,7 +125,16 @@ export function withStoreLock(td, name, fn, { timeoutMs = 8000, staleMs = 30000 
         if (Date.now() >= deadline) throw err;
         continue;
       }
-      if (err?.code !== 'EEXIST') throw err;
+      // Windows exclusive create can report EPERM/EACCES/EBUSY while another
+      // process holds or is creating the same lockfile.
+      const contended = ['EEXIST', 'EPERM', 'EACCES', 'EBUSY'].includes(err?.code);
+      if (!contended) throw err;
+      if (err?.code !== 'EEXIST' && !fs.existsSync(lockFile)) {
+        if (Date.now() >= deadline) throw err;
+        attempt += 1;
+        sleepSync(Math.min(60, 8 + attempt * 4));
+        continue;
+      }
       let stale = false;
       try {
         const stat = fs.statSync(lockFile);
