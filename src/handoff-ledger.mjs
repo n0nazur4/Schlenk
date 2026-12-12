@@ -61,10 +61,16 @@ export function loadLedger(td, ticketId) {
     if (error instanceof SyntaxError || error.code === 'ENOENT') return empty;
     throw error;
   }
-  if (stored?.ticketId !== ticketId || listFields.some(field => !Array.isArray(stored[field]))
-      || metadataFields.some(field => typeof stored[field] !== 'string')
-      || (stored.updatedAt !== null && typeof stored.updatedAt !== 'string')) return empty;
-  return { ...stored, ...parseLedgerFlags(stored), recentActions: cleanLines(stored.recentActions, 160) };
+  if (stored?.ticketId !== ticketId) return empty;
+  const normalized = { ...empty, ...stored };
+  for (const field of metadataFields) {
+    if (typeof normalized[field] !== 'string') normalized[field] = '';
+  }
+  for (const field of listFields) {
+    if (!Array.isArray(normalized[field])) normalized[field] = [];
+  }
+  if (normalized.updatedAt !== null && typeof normalized.updatedAt !== 'string') return empty;
+  return { ...normalized, ...parseLedgerFlags(normalized), recentActions: cleanLines(normalized.recentActions, 160) };
 }
 
 function mergeNewest(previous, additions, limit = 12) {
@@ -98,7 +104,7 @@ export function buildHandoffContext(td, ticketId, { seedTicketId = '' } = {}) {
   const context = {};
   if (seedTicketId && seedTicketId !== ticketId) {
     const seed = loadLedger(td, seedTicketId);
-    for (const field of ['verified', 'nextSteps', 'artifacts']) {
+    for (const field of ['verified', 'deadEnds', 'nextSteps', 'artifacts']) {
       ledger[field] = mergeNewest(seed[field], ledger[field]);
     }
     context.seededFrom = seedTicketId;

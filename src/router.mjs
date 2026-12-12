@@ -14,7 +14,7 @@ import { atomicWriteJson, withStoreLock } from './store-lock.mjs';
 import { enqueueCallback } from './inbox.mjs';
 import { mergeAtlasNotes, parseAtlasNotes } from './atlas.mjs';
 import { parseLedgerFlags, updateLedger } from './handoff-ledger.mjs';
-import { recordHostFailure, recordHostSuccess } from './circuit-breaker.mjs';
+import { recordHostFailure, recordHostSuccess, releaseHalfOpenProbe } from './circuit-breaker.mjs';
 import { isQuotaError } from './host-router.mjs';
 import { recordTelemetry } from './telemetry.mjs';
 
@@ -316,13 +316,16 @@ export function reportTicket(td, {
     } catch { /* non-fatal */ }
   }
   if (assignedHost) {
+    const quotaBlocked = kind === 'blocked' && isQuotaError(`${oneGap} ${oneConclusion}`);
     if (kind === 'ready' || kind === 'done') {
       try { recordHostSuccess(td, assignedHost); } catch { /* non-fatal */ }
-    } else if (kind === 'blocked' && isQuotaError(`${oneGap} ${oneConclusion}`)) {
+    } else if (quotaBlocked) {
       try {
         recordHostFailure(td, assignedHost, { reason: oneGap || oneConclusion || '429/quota' });
         recordTelemetry(td, { event: 'cooldown_open', host: assignedHost, ticketId: result.ticket.id, reason: 'report-quota' });
       } catch { /* non-fatal */ }
+    } else if (['failed', 'blocked', 'dropped'].includes(kind)) {
+      try { releaseHalfOpenProbe(td, assignedHost, result.ticket.id); } catch { /* non-fatal */ }
     }
   }
   if (kind !== 'note') {

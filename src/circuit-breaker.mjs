@@ -75,8 +75,27 @@ export function checkHostCooldown(td, host, { now = Date.now(), ticketId = '' } 
 export function claimHalfOpenProbe(td, host, ticketId, { now = Date.now() } = {}) {
   if (!ticketId) return false;
   return withHost(td, host, (entry, save) => {
+    if (entry?.halfOpenProbeTicketId === ticketId) {
+      save({ ...entry, state: 'half-open', halfOpenProbeTicketId: ticketId, updatedAt: now });
+      return true;
+    }
     if (!cooldownView(entry, now, ticketId).probe) return false;
     save({ ...entry, state: 'half-open', halfOpenProbeTicketId: ticketId, updatedAt: now });
+    return true;
+  });
+}
+
+/** 启动失败或非额度终态时释放本工单占用的半开探针，避免熔断卡死。 */
+export function releaseHalfOpenProbe(td, host, ticketId, { now = Date.now() } = {}) {
+  if (!ticketId) return false;
+  return withHost(td, host, (entry, save) => {
+    if (!entry || entry.halfOpenProbeTicketId !== ticketId) return false;
+    save({
+      ...entry,
+      state: entry.state === 'closed' ? 'closed' : 'half-open',
+      halfOpenProbeTicketId: null,
+      updatedAt: now,
+    });
     return true;
   });
 }

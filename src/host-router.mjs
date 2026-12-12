@@ -124,10 +124,17 @@ export const DEFAULT_HOSTS = {
   staleMinutes: 180,
 };
 
-const QUOTA_ERROR_RE = /\b403\b|额度|余额不足|quota|insufficient|rate.?limit|预扣费|credit/i;
+const QUOTA_ERROR_RE = /\b429\b|额度|余额不足|quota|insufficient(?:\s+balance)?|rate.?limit|预扣费|credit/i;
+const PERMISSION_ERROR_RE = /\b40[13]\b|permission|unauthorized|forbidden|access denied|权限|鉴权|未授权/i;
 
 export function isQuotaError(text) {
   return QUOTA_ERROR_RE.test(String(text || ''));
+}
+
+/** 裸 403/401 或权限语句是鉴权失败，不是额度熔断；若同时带额度语义则按额度处理。 */
+export function isPermissionError(text) {
+  const value = String(text || '');
+  return !isQuotaError(value) && PERMISSION_ERROR_RE.test(value);
 }
 
 function hostsFile(td) {
