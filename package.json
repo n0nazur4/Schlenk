@@ -18,7 +18,7 @@
     "schlenk": "node ./bin/schlenk.mjs",
     "slk": "node ./bin/schlenk.mjs",
     "team": "node ./bin/team.mjs",
-    "test": "node --test skill/tests/*.test.mjs",
+    "test": "node ./scripts/test-isolated.mjs",
     "smoke": "powershell -ExecutionPolicy Bypass -File ./scripts/smoke-fixture.ps1",
     "smoke:pintu": "powershell -ExecutionPolicy Bypass -File ./scripts/smoke-pintu.ps1",
     "install:dsh": "node ./adapters/_install.mjs --host dsh --skill pm",
