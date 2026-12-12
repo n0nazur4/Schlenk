@@ -3,7 +3,7 @@
 | 角色 | 说明 |
 |---|---|
 | **开发真相源** | 本机 `schlenk` 主仓（含 `skill/`、`services/`、`adapters/`、`bin/`） |
-| **GitHub 发行仓** | `https://github.com/akane-503/project-team-pm`（`package.json` → `repository.url`） |
+| **GitHub 发行仓** | `https://github.com/n0nazur4/Schlenk`（`package.json` → `repository.url`） |
 
 ## 规则
 
