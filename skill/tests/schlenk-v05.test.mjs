@@ -145,6 +145,11 @@ test('Schlenk v0.5 Cognitive Handoff Ledger & --seed Fork & Dormant Resume (tick
   ], env);
   assert.equal(rep.status, 0, rep.stderr || rep.stdout);
 
+  const cooledWake = runSlk(dir, ['ticket', 'wake', '--id', tid1, '--note', '冷却期间不应重启宿主'], env);
+  assert.notEqual(cooledWake.status, 0);
+  assert.match(cooledWake.stderr, /429 rate-limit reached/);
+  assert.equal(runSlk(dir, ['cooldowns', 'clear', '--host', 'codex'], env).status, 0);
+
   // Dormant wake builds native `codex exec resume --json 01a25542-dead-beef -`
   const wake = runSlk(dir, ['ticket', 'wake', '--id', tid1, '--note', '重点补边界测试'], env);
   assert.equal(wake.status, 0, wake.stderr || wake.stdout);
@@ -188,7 +193,7 @@ test('Schlenk v0.5 Cognitive Handoff Ledger & --seed Fork & Dormant Resume (tick
   assert.ok(tel.cooldownTrips >= 1);
 });
 
-test('Schlenk v0.5 Anti-Tamper, WIP Gate & Fanout Racing with Vacuum Cleanup', (t) => {
+test('Schlenk v0.5 Anti-Tamper, WIP Gate & Fanout Winner Validation', (t) => {
   const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'schlenk-v05-e2e-'));
   const repo = path.join(workspace, 'Active', 'demo-v05');
   const flasksDir = resolveFlasksRoot(repo);
@@ -260,6 +265,16 @@ test('Schlenk v0.5 Anti-Tamper, WIP Gate & Fanout Racing with Vacuum Cleanup', (
   const blockedDisp = runSlk(repo, ['ticket', 'dispatch', '--title', '超限新工单', '--max-wip', '1', '--host', 'cursor', '--mode', 'manual'], env);
   assert.notEqual(blockedDisp.status, 0);
   assert.match(blockedDisp.stderr, /在制品已达上限/);
+  const blockedFanout = runSlk(repo, ['fanout', '--title', '不应绕过WIP', '--slices', 'src/a.mjs,src/b.mjs', '--max-wip', '1'], env);
+  assert.notEqual(blockedFanout.status, 0);
+  assert.match(blockedFanout.stderr, /在制品已达上限/);
+
+  const shard = runSlk(repo, ['fanout', '--title', '分片保护', '--slices', 'src/a.mjs,src/b.mjs', '--mode', 'manual'], env);
+  assert.equal(shard.status, 0, shard.stderr || shard.stdout);
+  const shardGroup = JSON.parse(shard.stdout).group;
+  const invalidPick = runSlk(repo, ['fanout', 'pick', '--group', shardGroup.id, '--winner', shardGroup.entries[0].ticketId], env);
+  assert.notEqual(invalidPick.status, 0);
+  assert.match(invalidPick.stderr, /分片组.*不允许/);
 
   // Accept & distill -> tamperAlerts present, ask-sponsor NOT interrupted
   assert.equal(runSlk(repo, ['decide', 'accept', '--module', 'm-tamper', '--met', '通过', '--conclusion', 'ok'], env).status, 0);
@@ -275,7 +290,7 @@ test('Schlenk v0.5 Anti-Tamper, WIP Gate & Fanout Racing with Vacuum Cleanup', (
   assert.equal(inspectTestTampering(repo, 'HEAD~1', 'HEAD', { writeSet: ['src/a.mjs'] }).tampered, true);
 
   // Best-of-N Race Fanout across 2 hosts with real flask worktrees -> --wait waits for child exit -> pick winner vacuums loser
-  const race = runSlk(repo, ['fanout', '--title', '竞速优化', '--goal', '比拼实现质量', '--race', '2', '--mode', 'headless', '--wait'], { ...env, TEAM_OPEN_DRY: '0' });
+  const race = runSlk(repo, ['fanout', '--title', '竞速优化', '--goal', '比拼实现质量', '--race', '2', '--mode', 'headless', '--wait', '--force'], { ...env, TEAM_OPEN_DRY: '0' });
   assert.equal(race.status, 0, race.stderr || race.stdout);
   const group = JSON.parse(race.stdout).group;
   assert.equal(group.mode, 'race');
@@ -290,13 +305,23 @@ test('Schlenk v0.5 Anti-Tamper, WIP Gate & Fanout Racing with Vacuum Cleanup', (
   }
   const [winner, loser] = group.entries;
   assert.ok(fs.existsSync(loser.cwd));
+  const loserResult = path.join(loser.cwd, 'unmerged-result.txt');
+  fs.writeFileSync(loserResult, '保留落选工作树成果\n');
+
+  const prematurePick = runSlk(repo, ['fanout', 'pick', '--group', group.id, '--winner', winner.ticketId], env);
+  assert.notEqual(prematurePick.status, 0);
+  assert.match(prematurePick.stderr, /最新 ready 或 done/);
+  assert.equal(fs.existsSync(loserResult), true);
+  assert.equal(git(repo, ['branch', '--list', loser.branch]).trim().replace(/^\+\s*/u, ''), loser.branch);
+
+  assert.equal(runSlk(repo, ['ticket', 'report', '--id', winner.ticketId, '--kind', 'ready', '--conclusion', '竞速候选通过验收门'], env).status, 0);
 
   const picked = runSlk(repo, ['fanout', 'pick', '--group', group.id, '--winner', winner.ticketId], env);
   assert.equal(picked.status, 0, picked.stderr || picked.stdout);
   const pickedOut = JSON.parse(picked.stdout);
   assert.deepEqual(pickedOut.droppedTickets, [loser.ticketId]);
-  assert.equal(fs.existsSync(loser.cwd), false, 'loser flask should be vacuumed');
-  assert.equal(git(repo, ['branch', '--list', loser.branch]), '');
+  assert.equal(fs.existsSync(loserResult), true, 'unmerged loser result should be preserved');
+  assert.equal(git(repo, ['branch', '--list', loser.branch]).trim().replace(/^\+\s*/u, ''), loser.branch, 'unmerged loser branch should be preserved');
 
   // Clean up winner flask before temp dir teardown
   runSlk(repo, ['ticket', 'report', '--id', winner.ticketId, '--kind', 'dropped', '--conclusion', 'test cleanup'], env);

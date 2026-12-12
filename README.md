@@ -47,7 +47,7 @@ slk hosts
 
 # 录入目标、规划模块并自动派发
 slk intake --goal "实现核心模块" --accept "单元测试通过"
-slk modules plan --title "核心模块" --deliverable "src/index.mjs"
+slk modules plan --title "核心模块" --deliverable "src/index.mjs" --paths "src/**" --read "src/index.mjs"
 slk confirm
 slk modules dispatch --mode auto --host auto
 
@@ -57,6 +57,8 @@ slk distill --module <id>
 slk flasks list
 slk flasks prune --dry-run
 ```
+
+`--paths` 会作为模块写集进入工单和 Worker brief，`--read` 需指向仓库内现有文件，并用于 Atlas/AOCI 阅读上下文。宿主实际验收需在隔离测试外显式配置宿主与模型后运行，见 [Worker 验收与并发](docs/worker-validation.md)。
 
 ## 主要特性
 
