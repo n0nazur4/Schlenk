@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { DEFAULT_GATE, loadQueue, runGate } from './gate.mjs';
+import { classifyGate, isVerifiedGate, loadQueue, runGate } from './gate.mjs';
 import { loadLeases, pathCovered, pruneExpired, release } from './lease.mjs';
 import { listFlasks, toAsciiFlaskId, vacuumLandedBranch } from './flasks.mjs';
 import { syncAtlasOnLand } from './atlas.mjs';
@@ -127,18 +127,47 @@ function latestAccept(td, moduleId) {
 }
 
 function resolveGate(td, override) {
-  if (override) return override;
+  const explicit = String(override || '').trim();
+  if (explicit) return { cmd: explicit, source: 'override' };
   const cfg = path.join(td, 'config.json');
   if (fs.existsSync(cfg)) {
     try {
       const j = JSON.parse(fs.readFileSync(cfg, 'utf8'));
-      if (j.gateCommand) return String(j.gateCommand);
+      if (j.gateCommand && String(j.gateCommand).trim()) {
+        return { cmd: String(j.gateCommand).trim(), source: 'config' };
+      }
     } catch {
-      /* fall through to the queue / default */
+      /* fall through to a verified history gate */
     }
   }
   const last = [...(loadQueue(td).items || [])].reverse().find((i) => i.gate && i.state === 'accepted');
-  return last?.gate || DEFAULT_GATE;
+  if (last?.gate && isVerifiedGate(last.gate)) return { cmd: last.gate, source: 'history' };
+  return { cmd: String(last?.gate || '').trim(), source: 'default' };
+}
+
+function gateHistory(td, nodeId) {
+  try {
+    return (loadQueue(td).items || []).filter((item) => (
+      item.nodeId === nodeId && item.state && item.state !== 'pending' && item.state !== 'running'
+    ));
+  } catch {
+    return [];
+  }
+}
+
+function recordGateCheck(td, payload) {
+  recordTelemetry(td, { event: 'gate_check', ...payload });
+}
+
+function holdGate(td, mod, { refused, reason, gate, disposition = 'admin' }) {
+  return landBase({
+    moduleId: mod.id,
+    refused,
+    hint: clipOneLine(reason),
+    disposition,
+    gate,
+    bounced: false,
+  });
 }
 
 function leasePaths(td) {
@@ -346,23 +375,111 @@ export function gitLand(repo, td, opts = {}) {
     }
   }
 
-  const gateCmd = resolveGate(td, opts.gate);
+  const host = linkedTicket?.assignment?.host || linkedTicket?.execution?.host || '';
+  let gateSpec;
+  let prior;
+  try {
+    gateSpec = resolveGate(td, opts.gate);
+    prior = gateHistory(td, mod.id);
+  } catch (e) {
+    recordGateCheck(td, {
+      moduleId: mod.id,
+      ticketId: mod.ticketId || null,
+      host,
+      result: 'exception',
+      verified: false,
+      check: 'exception',
+      attempt: 1,
+      retry: false,
+      firstPass: false,
+    });
+    return holdGate(td, mod, {
+      refused: 'gate',
+      reason: `合入前检查异常：${e?.message || 'gate 异常'}`,
+      gate: 'exception',
+    });
+  }
+  const attempt = prior.length + 1;
+  const retry = prior.some((item) => item.state === 'failed' || item.state === 'unconfigured' || item.exception);
+  const gateKind = classifyGate(gateSpec.cmd);
+  const explicitCompat = gateSpec.source === 'override' || gateSpec.source === 'config';
+  if (gateKind === 'unconfigured' || (gateKind === 'placeholder' && !explicitCompat)) {
+    const fake = gateKind === 'placeholder';
+    recordGateCheck(td, {
+      moduleId: mod.id,
+      ticketId: mod.ticketId || null,
+      host,
+      result: fake ? 'fake' : 'unchecked',
+      verified: false,
+      check: fake ? 'placeholder' : 'skipped',
+      attempt,
+      retry,
+      firstPass: false,
+      source: gateSpec.source,
+    });
+    return holdGate(td, mod, {
+      refused: 'gate-unchecked',
+      reason: fake ? '合入前仅占位门禁，假成功不合入' : '合入前未配置真实门禁，未验证不合入',
+      gate: fake ? 'placeholder' : 'unconfigured',
+    });
+  }
+
   let item;
   try {
-    item = runGate(td, gateRepo, mod.id, gateCmd);
+    item = runGate(td, gateRepo, mod.id, gateSpec.cmd);
   } catch (e) {
     if (e.code === 'QUEUE_BUSY') {
       return hold(td, mod, { refused: 'gate-busy', reason: '已有 gate 在排队', bounce: false });
     }
-    throw e;
-  }
-  if (!item || item.state !== 'accepted') {
-    return landBase({
+    recordGateCheck(td, {
       moduleId: mod.id,
+      ticketId: mod.ticketId || null,
+      host,
+      result: 'exception',
+      verified: false,
+      check: 'exception',
+      attempt,
+      retry,
+      firstPass: false,
+      source: gateSpec.source,
+    });
+    return holdGate(td, mod, {
       refused: 'gate',
-      hint: clipOneLine(item?.error || 'gate 未通过'),
-      disposition: 'reject',
-      gate: item?.state || 'failed',
+      reason: `合入前检查异常：${e?.message || 'gate 异常'}`,
+      gate: 'exception',
+    });
+  }
+
+  const exception = Boolean(item?.exception) || item?.check === 'exception';
+  const accepted = item?.state === 'accepted';
+  const verifiedPass = accepted && item?.verified === true;
+  const fakePass = accepted && gateKind === 'placeholder';
+  const passed = verifiedPass || fakePass;
+  const result = exception
+    ? 'exception'
+    : (verifiedPass ? 'passed' : (fakePass ? 'fake' : (item?.state === 'unconfigured' ? 'unchecked' : 'failed')));
+  recordGateCheck(td, {
+    moduleId: mod.id,
+    ticketId: mod.ticketId || null,
+    host,
+    result,
+    verified: verifiedPass,
+    check: item?.check || 'executed',
+    attempt,
+    retry,
+    firstPass: attempt === 1 && verifiedPass,
+    durationMs: item?.durationMs ?? null,
+    exitCode: item?.exitCode ?? null,
+    source: gateSpec.source,
+  });
+  if (!passed) {
+    return holdGate(td, mod, {
+      refused: result === 'unchecked' ? 'gate-unchecked' : 'gate',
+      reason: exception
+        ? `合入前检查异常：${item?.error || 'gate 异常'}`
+        : (item?.error || (result === 'unchecked' ? '合入前未配置真实门禁，未验证不合入' : 'gate 未通过')),
+      gate: exception ? 'exception' : (item?.state || 'failed'),
+      disposition: exception || result === 'unchecked' ? 'admin' : 'reject',
     });
   }
 

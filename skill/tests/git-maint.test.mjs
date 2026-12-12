@@ -154,7 +154,7 @@ test('git land merges only after reached, and a failing gate does not merge', ()
   assert.equal(failedBody.escalated, false);
   assert.equal(sha(dir, 'main'), before);
 
-  const landed = json(dir, ['git', 'land', '--module', 'm-slice', '--message', 'land m-slice: 验收达到预期'], env);
+  const landed = json(dir, ['git', 'land', '--module', 'm-slice', '--gate', 'node -e "require(\'fs\').accessSync(\'README.md\')"', '--message', 'land m-slice: 验收达到预期'], env);
   assert.equal(landed.merged, true);
   assert.equal(landed.verdict, 'reached');
   assert.equal(landed.gate, 'accepted');
