@@ -119,9 +119,10 @@ function runWorker({ argv, promptFile, log, td = '', ticketId = '', workerId = '
   let parentSessionId = '';
   const recentActions = [];
   let lastError = '';
-  let recentTail = '';
+  let watchdogError = '';
+  let recentErrorTail = '';
   let lastFlushAt = 0;
-  let lineBuf = '';
+  const lineBufs = { stdout: '', stderr: '' };
 
   function persistWorkerLedger() {
     if (!td || !ticketId) return;
@@ -162,12 +163,12 @@ function runWorker({ argv, promptFile, log, td = '', ticketId = '', workerId = '
     } catch { /* non-fatal */ }
   }
 
-  function tapChunk(chunk) {
+  function tapChunk(chunk, { diagnostic = false, stream = 'stdout' } = {}) {
     const str = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk || '');
-    recentTail = (recentTail + str).slice(-4096);
-    lineBuf += str;
-    const parts = lineBuf.split(/\r?\n/);
-    lineBuf = parts.pop() || '';
+    if (diagnostic) recentErrorTail = (recentErrorTail + str).slice(-4096);
+    lineBufs[stream] += str;
+    const parts = lineBufs[stream].split(/\r?\n/);
+    lineBufs[stream] = parts.pop() || '';
     let dirty = false;
     for (const line of parts) {
       const parsed = parseWorkerStreamLine(line);
@@ -187,13 +188,26 @@ function runWorker({ argv, promptFile, log, td = '', ticketId = '', workerId = '
         dirty = true;
       }
       if (parsed.tokensUsed != null) { tokensUsed = parsed.tokensUsed; dirty = true; }
-      if (parsed.errorHint) lastError = parsed.errorHint;
+      if (parsed.errorHint) {
+        let structuredError = false;
+        if (!diagnostic) {
+          try {
+            const event = JSON.parse(line);
+            structuredError = Boolean(event?.error || event?.type === 'error');
+          } catch { /* plain stdout is informational and may echo the worker brief */ }
+        }
+        if (diagnostic || structuredError) {
+          lastError = parsed.errorHint;
+          watchdogError = parsed.errorHint;
+        }
+      }
     }
     if (dirty) flushLive();
   }
 
   function report(error) {
     lastError = error.message;
+    watchdogError = error.message;
     output.write('[pm] ' + error.message + '\n');
     process.exitCode = 1;
   }
@@ -210,7 +224,7 @@ function runWorker({ argv, promptFile, log, td = '', ticketId = '', workerId = '
     });
     child.stderr.on('data', (chunk) => {
       output.write(chunk);
-      tapChunk(chunk);
+      tapChunk(chunk, { diagnostic: true, stream: 'stderr' });
     });
     child.stdin.on('error', (error) => {
       if (error.code !== 'EPIPE') report(error);
@@ -220,10 +234,12 @@ function runWorker({ argv, promptFile, log, td = '', ticketId = '', workerId = '
       report(err);
       persistWorkerLedger();
       flushLive({ state: 'exited', phase: 'failed', exitCode: 1, exitedAt: Date.now(), lastAction: clipOneLine(err.message, 100) }, true);
-      synthesizeWatchdogReport({ td, ticketId, host, code: 1, tailText: recentTail, lastError });
+      synthesizeWatchdogReport({ td, ticketId, host, code: 1, tailText: recentErrorTail, lastError: watchdogError });
     });
     child.on('close', (code) => {
-      if (lineBuf) tapChunk('\n');
+      for (const stream of ['stdout', 'stderr']) {
+        if (lineBufs[stream]) tapChunk('\n', { diagnostic: stream === 'stderr', stream });
+      }
       if (code) process.exitCode = code;
       const exitCode = code ?? 0;
       persistWorkerLedger();
@@ -233,14 +249,14 @@ function runWorker({ argv, promptFile, log, td = '', ticketId = '', workerId = '
         exitCode,
         exitedAt: Date.now(),
       }, true);
-      synthesizeWatchdogReport({ td, ticketId, host, code: exitCode, tailText: recentTail, lastError });
+      synthesizeWatchdogReport({ td, ticketId, host, code: exitCode, tailText: recentErrorTail, lastError: watchdogError });
       output.end();
     });
   } catch (error) {
     report(error);
     persistWorkerLedger();
     flushLive({ state: 'exited', phase: 'failed', exitCode: 1, exitedAt: Date.now(), lastAction: clipOneLine(error.message, 100) }, true);
-    synthesizeWatchdogReport({ td, ticketId, host, code: 1, tailText: recentTail, lastError });
+    synthesizeWatchdogReport({ td, ticketId, host, code: 1, tailText: recentErrorTail, lastError: watchdogError });
     output.end();
   }
 }

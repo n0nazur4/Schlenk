@@ -243,7 +243,13 @@ export function writeWorkerBrief({ td, ticket, host, writeSet, cwd, branch, prom
   ).trim();
   const brief = {
     schemaVersion: 1,
-    ticket: { id, title, goal: goalSummary, goalHasDetails: Boolean(goal && goal.trim() !== goalSummary) },
+    ticket: {
+      id,
+      title,
+      goal: goalSummary,
+      goalHasDetails: Boolean(goal && goal.trim() !== goalSummary),
+      ...(ticket.readPath ? { readPath: ticket.readPath } : {}),
+    },
     assignment: {
       workerId: assignment.workerId,
       sessionLabel: assignment.sessionLabel,

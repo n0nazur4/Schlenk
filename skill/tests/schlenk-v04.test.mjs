@@ -310,7 +310,7 @@ test('Schlenk watchdog & stream tap: parses JSONL events and rescues zombie / 40
   }
 
   assert.equal(ticket.status, 'blocked', '403 crash without report must be caught by watchdog as blocked');
-  assert.match(ticket.reports.at(-1).conclusion, /看门狗.*额度或鉴权异常退出/);
+  assert.match(ticket.reports.at(-1).conclusion, /看门狗.*额度或(?:鉴权|限流)异常退出/);
 
   const live = loadLiveWorkers(td).workers['w-crash'];
   assert.ok(live);

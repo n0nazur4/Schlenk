@@ -111,6 +111,18 @@ function optVal(args, flag) {
   return value;
 }
 
+function maxWipArg(args) {
+  const raw = optVal(args, '--max-wip');
+  if (raw === undefined) return 0;
+  const limit = Number(raw);
+  if (!Number.isInteger(limit) || limit < 1) {
+    const err = new Error('--max-wip 必须是正整数');
+    err.code = 'BAD_DECISION';
+    throw err;
+  }
+  return limit;
+}
+
 function argAll(args, flag) {
   const out = [];
   for (let i = 0; i < args.length; i += 1) {
@@ -160,9 +172,10 @@ function usage() {
   parallel plan|arrange [--base dir] [--no-worktree] [--nodes a,b]
   intake --goal "..." [--accept "..."] [--non-goal "..."] [--verdict do|narrow|dont]
   scan
-  modules plan --title "..." --deliverable "..." [--deps a,b]
+  modules plan --title "..." --deliverable "..." [--paths a,b] [--read file] [--deps a,b]
   modules list|dispatch [--mode auto|subagent|headless|manual] [--tier ...] [--model <id>] [--ids a,b] [--force]|cancel
                            # 默认只派依赖已 done/canceled 的模块；--ids 限定范围；--force 解除依赖门
+                           # --max-wip N 设置待审上限；--force 显式越过 WIP 门
   decide feasibility|request|accept|manager|show|set
   decide manager --ticket T-001 [--session <Codex UUID>]
                            # set 也可写 Zcode / Codex 模型（原样保存，不拆 providerId/modelId）。
@@ -182,7 +195,8 @@ function usage() {
   flasks [list|prune] [--into main] [--dry-run] [--include-external] [--json]    # 集中反应瓶工作树查看与抽真空回收
   inbox [peek|drain] [--force] [--json]                                          # 防冲刷审批屏障与合并回调收件箱
   atlas scan|status|set|check|context                                            # 原生轻量代码图谱 .team/atlas.jsonl
-  fanout [--slices a,b | --race N] | list | pick --group FO-001 --winner T-002   # 分片并行扇出与 Best-of-N 竞速
+  fanout [--slices a,b | --race N] [--max-wip N] [--force] | list | pick --group FO-001 --winner T-002
+                                                                                   # 分片组保留各自成果，竞速组只接受 ready/done 胜者
   cooldowns [list|clear --host <id>] [--json]                                    # 宿主 429 熔断冷却状态与手动复位
   telemetry [--json]                                                             # 静默实验遥测统计（.team/telemetry.jsonl）
   wait [--ids w1,w2] [--timeout-sec 600]                                         # 等待后台无头 Worker 完成（防宿主 Job Object 强杀）
@@ -312,7 +326,7 @@ function cmdTicket(repo, args) {
       launch: args.includes('--launch'),
       codeRepo: argVal(args, '--code-repo') || undefined,
       seedTicketId: argVal(args, '--seed') || '',
-      maxWip: Number(argVal(args, '--max-wip')) || 0,
+      maxWip: maxWipArg(args),
       force: args.includes('--force'),
     });
     if (args.includes('--wait') && !args.includes('--dry-run') && proof.mode === 'headless' && proof.worker?.id) {
@@ -915,6 +929,9 @@ function cmdModules(repo, args) {
       id: argVal(args, '--id') || '',
       title: argVal(args, '--title'),
       deliverable: argVal(args, '--deliverable') || '',
+      paths: (argVal(args, '--paths') || '').split(',').map((s) => s.trim()).filter(Boolean),
+      readPath: argVal(args, '--read') || '',
+      repo,
       deps,
     }), null, 2));
     return;
@@ -941,6 +958,7 @@ function cmdModules(repo, args) {
       codeRepo: argVal(args, '--code-repo') || undefined,
       ids: (argVal(args, '--ids') || '').split(',').map((s) => s.trim()).filter(Boolean),
       force: args.includes('--force'),
+      maxWip: maxWipArg(args),
       managerSessionId: process.env.CODEX_THREAD_ID,
     });
     if (args.includes('--wait') && !args.includes('--dry-run')) {
@@ -1239,7 +1257,6 @@ function cmdFanout(repo, args) {
     const res = pickFanoutWinner(repo, td, {
       groupId: argVal(rest, '--group'),
       winnerTicketId: argVal(rest, '--winner'),
-      vacuumLosers: !rest.includes('--keep-losers'),
     });
     console.log(JSON.stringify(res, null, 2));
     return;
@@ -1285,16 +1302,13 @@ function cmdFanout(repo, args) {
       paths: item.paths,
       seedTicketId,
       dryRun,
-      force: true,
+      force: rest.includes('--force'),
+      maxWip: maxWipArg(rest),
       codeRepo: argVal(rest, '--code-repo') || undefined,
     };
     let proof;
     if (mode === 'race' && host === 'auto' && usedRaceHosts.length) {
-      try {
-        proof = dispatchTicket(repo, td, { ...baseOpts, exclude: [...usedRaceHosts] });
-      } catch {
-        proof = dispatchTicket(repo, td, baseOpts);
-      }
+      proof = dispatchTicket(repo, td, { ...baseOpts, exclude: [...usedRaceHosts] });
     } else {
       proof = dispatchTicket(repo, td, baseOpts);
     }

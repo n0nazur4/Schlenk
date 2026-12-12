@@ -5,7 +5,7 @@
  * The Router does not implement, and does not ingest worker logs or diffs.
  */
 import fs from 'node:fs';
-import { deliverableReadPath } from './aoci-context.mjs';
+import { deliverableReadPath, regularFile, repoPath, scopeMatcher } from './aoci-context.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -256,6 +256,16 @@ export function planModule(td, opts = {}) {
   const title = assertOneLine(opts.title, 'title', 80);
   if (!title) bad('modules plan 需要 --title');
   const deliverable = assertOneLine(opts.deliverable || '', 'deliverable');
+  const paths = (opts.paths || []).map((value) => {
+    const scope = assertOneLine(value, 'path', 512);
+    if (!scope || !scopeMatcher(scope)) bad(`无效模块写集路径：${scope || '（空）'}`);
+    return repoPath(scope, true);
+  });
+  const readPathInput = opts.readPath ? assertOneLine(opts.readPath, 'read path', 512) : '';
+  const readPath = readPathInput ? repoPath(readPathInput) : '';
+  if (readPathInput && (!readPath || (opts.repo && !regularFile(opts.repo, readPath)))) {
+    bad(`无效模块读取路径或文件不存在：${readPathInput}`);
+  }
   const data = loadModules(td);
   const id = opts.id ? assertOneLine(opts.id, 'id', 48) : moduleIdFromTitle(title);
   if (data.modules.some((m) => m.id === id)) bad(`模块已存在：${id}`);
@@ -264,6 +274,8 @@ export function planModule(td, opts = {}) {
     id,
     title,
     deliverable,
+    paths,
+    readPath,
     deps,
     ticketId: null,
     workerId: null,
@@ -275,7 +287,7 @@ export function planModule(td, opts = {}) {
   saveModules(td, data);
   return routerEnvelope({
     action: 'modules.plan',
-    module: { id, title, deliverable, deps, status: 'queued' },
+    module: { id, title, deliverable, paths, readPath, deps, status: 'queued' },
   });
 }
 
@@ -369,7 +381,8 @@ export function dispatchModules(repo, td, opts = {}) {
     const proof = dispatchTicket(repo, td, {
       title: mod.title,
       goal: clipOneLine(mod.deliverable || charter.goal, 200),
-      readPath: deliverableReadPath(mod.deliverable),
+      paths: mod.paths || [],
+      readPath: mod.readPath || deliverableReadPath(mod.deliverable),
       worker: mod.workerId || `w-${mod.id}`,
       session: mod.title,
       host: opts.host || 'generic',
@@ -383,6 +396,7 @@ export function dispatchModules(repo, td, opts = {}) {
       load,
       quota: opts.quota,
       codeRepo: opts.codeRepo,
+      maxWip: opts.maxWip,
     });
     load[proof.host] = (load[proof.host] || 0) + 1;
     mod.ticketId = proof.ticket.id;

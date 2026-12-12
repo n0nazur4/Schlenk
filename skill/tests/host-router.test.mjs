@@ -243,7 +243,7 @@ test('CLI：JSON 工单贯穿实际后台启动、原地重启和 403 改派', a
   const launchEnv = { ...env, TEAM_OPEN_DRY: '0' };
   const session = '导出修复 "双引号" & %PATH%';
   const title = '导出改后台线程 "原样"';
-  const goal = '修复卡死并补测试。\n' + '请查阅长说明。'.repeat(40) + '仅 Markdown 保留此细节。';
+  const goal = '修复卡死并补测试。保留quota余额不足的说明示例。\n' + '请查阅长说明。'.repeat(40) + '仅 Markdown 保留此细节。';
   const dispatch = run(dir, ['ticket', 'dispatch', '--title', title, '--goal', goal,
     '--session', session, '--host', 'codex', '--launch', '--worker', 'w-exp', '--paths', 'a.txt,src/**'], launchEnv);
   assert.equal(dispatch.status, 0, dispatch.stderr);
@@ -293,13 +293,18 @@ test('CLI：JSON 工单贯穿实际后台启动、原地重启和 403 改派', a
   assertBrief(first.brief, proof);
   assert.equal(first.brief.codeContext.files[0].role, '初始工作树职责');
   assert.ok(first.input.includes(worker.briefFile));
+  const firstExit = run(dir, ['wait', '--ids', worker.id, '--timeout-sec', '30'], launchEnv);
+  assert.equal(firstExit.status, 0, firstExit.stderr || firstExit.stdout);
+  const cooldownFile = path.join(td, 'host-cooldowns.json');
+  const cooldownState = fs.existsSync(cooldownFile) ? fs.readFileSync(cooldownFile, 'utf8') : '{"hosts":{}}';
+  assert.notEqual(JSON.parse(cooldownState).hosts.codex?.state, 'open', 'stdout echoed the prompt but did not report a quota failure');
 
   // An older dispatch can lack the JSON file. Relaunch derives it from the existing ticket.
   fs.unlinkSync(worker.briefFile);
   fs.writeFileSync(path.join(headless.cwd, 'a.txt'), 'existing edits');
   writeAociFixture(headless.cwd, '仅当前工作树索引改动');
   const restart = run(dir, ['ticket', 'relaunch', '--id', ticket.id], launchEnv);
-  assert.equal(restart.status, 0, restart.stderr);
+  assert.equal(restart.status, 0, `cooldowns=${cooldownState}\nstdout=${restart.stdout}\nstderr=${restart.stderr}`);
   const relaunched = JSON.parse(restart.stdout);
   assert.equal(relaunched.ok, true);
   assert.equal(relaunched.cwd, headless.cwd);
@@ -327,6 +332,30 @@ test('CLI：JSON 工单贯穿实际后台启动、原地重启和 403 改派', a
   const tickets = JSON.parse(fs.readFileSync(path.join(td, 'tickets.json'), 'utf8')).tickets;
   assert.equal(tickets.length, 1);
   assert.equal(tickets[0].launch.sessionTitle.title, session);
+});
+
+test('watchdog: structured stdout HTTP 429 still opens the host cooldown', async (t) => {
+  const { dir, env } = fixture(healthySnapshots(), 'team structured 429 ');
+  t.after(() => Promise.all([dir, resolveFlasksRoot(dir)].map((target) => fs.promises.rm(target, {
+    recursive: true, force: true, maxRetries: 10,
+  }))));
+  const td = path.join(dir, '.team');
+  const fake = path.join(dir, 'structured-429.mjs');
+  fs.writeFileSync(fake, "console.log(JSON.stringify({type:'error',error:{message:'HTTP 429 rate limit exceeded'}})); process.exitCode=1;\n");
+  fs.writeFileSync(path.join(td, 'hosts.json'), JSON.stringify({
+    hosts: Object.fromEntries(Object.keys(cfg.hosts).map((host) => [host, {
+      headless: host === 'codex' ? [process.execPath, fake] : [],
+    }])) ,
+  }));
+  const launchEnv = { ...env, TEAM_OPEN_DRY: '0' };
+  const dispatch = run(dir, ['ticket', 'dispatch', '--title', 'structured 429', '--goal', '回归结构化输出错误',
+    '--host', 'codex', '--launch', '--worker', 'w-429'], launchEnv);
+  assert.equal(dispatch.status, 0, dispatch.stderr);
+  const proof = JSON.parse(dispatch.stdout);
+  const waited = run(dir, ['wait', '--ids', proof.worker.id, '--timeout-sec', '30'], launchEnv);
+  assert.equal(waited.status, 0, waited.stderr || waited.stdout);
+  const cooldowns = JSON.parse(fs.readFileSync(path.join(td, 'host-cooldowns.json'), 'utf8'));
+  assert.equal(cooldowns.hosts.codex?.state, 'open');
 });
 
 test('launchWorker: Claude plans a native title and configured wrappers get a single title argument', (t) => {
