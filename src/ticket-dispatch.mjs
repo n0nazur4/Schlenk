@@ -36,7 +36,7 @@ import { CODEX_FORK_TURNS, DO_NOT_FORK_TRANSCRIPT, DO_NOT_READ_SKILL, exclusiveS
 import { PM_WORKER_REL, PM_WORKER_TYPE, loadZcode, workerAgentExists } from './zcode-models.mjs';
 import { takeoverLine } from '../adapters/aipet/handoff.mjs';
 import { checkWipGate } from './anti-tamper.mjs';
-import { claimHalfOpenProbe } from './circuit-breaker.mjs';
+import { checkHostCooldown, claimHalfOpenProbe, releaseHalfOpenProbe } from './circuit-breaker.mjs';
 import { loadLedger, updateLedger } from './handoff-ledger.mjs';
 import { loadLiveWorkers } from './live-stream.mjs';
 import { recordTelemetry } from './telemetry.mjs';
@@ -247,7 +247,38 @@ function routerExtra({ ticket, workerId, host, mode, reason, routing, model }) {
  *   launch?: boolean,
  * }} opts
  */
+function occupyHostProbe(td, host, ticketId, probeState) {
+  if (!host || !ticketId) return { ok: true };
+  const view = checkHostCooldown(td, host, { ticketId });
+  if (view.blocked) return { ok: false, reason: view.reason || '宿主熔断冷却中' };
+  if (view.probe || view.state === 'half-open') {
+    if (!claimHalfOpenProbe(td, host, ticketId)) {
+      return { ok: false, reason: '熔断半开探针运行中' };
+    }
+    probeState?.hosts.add(host);
+  }
+  return { ok: true, view };
+}
+
+function releaseOccupiedProbes(td, ticketId, probeState) {
+  if (!ticketId || !probeState) return;
+  for (const hostId of probeState.hosts) {
+    try { releaseHalfOpenProbe(td, hostId, ticketId); } catch { /* ignore */ }
+  }
+  probeState.hosts.clear();
+}
+
 function dispatchTicketInner(repo, td, opts = {}) {
+  const probeState = { ticketId: '', hosts: new Set() };
+  try {
+    return dispatchTicketCore(repo, td, opts, probeState);
+  } catch (err) {
+    releaseOccupiedProbes(td, probeState.ticketId, probeState);
+    throw err;
+  }
+}
+
+function dispatchTicketCore(repo, td, opts = {}, probeState = { ticketId: '', hosts: new Set() }) {
   const title = (opts.title || '').trim();
   if (!title) {
     const err = new Error('ticket dispatch requires --title');
@@ -384,6 +415,7 @@ function dispatchTicketInner(repo, td, opts = {}) {
     }
   });
   if (opts.seedTicketId) assigned.seedTicketId = String(opts.seedTicketId);
+  probeState.ticketId = ticket.id;
 
   const promptHint = workerPromptHint({
     ticketId: ticket.id,
@@ -426,30 +458,61 @@ function dispatchTicketInner(repo, td, opts = {}) {
       return { ok: false, failures: [{ host: chosenRouting?.host || host, reason: '没有可后台的宿主' }] };
     }
     for (const entry of order) {
-      const res = launchWorker({
-        host: entry.host,
-        hostCfg: cfg.hosts[entry.host] || {},
-        links: cfg.worktreeLinks || [],
-        ticketId: ticket.id,
-        workerId,
-        sessionLabel: assigned.assignment.sessionLabel,
-        promptFile,
-        brief,
-        td,
-        codeRepo: opts.codeRepo || repo,
-        teamCli,
-        dryRun: noProcess,
-        preview,
-        model: entry.modelSpec || { id: entry.model, tier: entry.modelTier, effort: entry.effort },
-      });
+      if (!preview) {
+        const occupied = occupyHostProbe(td, entry.host, ticket.id, probeState);
+        if (!occupied.ok) {
+          failures.push({ host: entry.host, reason: occupied.reason });
+          continue;
+        }
+      }
+      let res;
+      try {
+        res = launchWorker({
+          host: entry.host,
+          hostCfg: cfg.hosts[entry.host] || {},
+          links: cfg.worktreeLinks || [],
+          ticketId: ticket.id,
+          workerId,
+          sessionLabel: assigned.assignment.sessionLabel,
+          promptFile,
+          brief,
+          td,
+          codeRepo: opts.codeRepo || repo,
+          teamCli,
+          dryRun: noProcess,
+          preview,
+          model: entry.modelSpec || { id: entry.model, tier: entry.modelTier, effort: entry.effort },
+        });
+      } catch (error) {
+        if (!preview) {
+          releaseHalfOpenProbe(td, entry.host, ticket.id);
+          probeState.hosts.delete(entry.host);
+        }
+        throw error;
+      }
       if (res.ok) return { ok: true, host: entry.host, res, failures };
+      if (!preview) {
+        releaseHalfOpenProbe(td, entry.host, ticket.id);
+        probeState.hosts.delete(entry.host);
+      }
       failures.push({ host: entry.host, reason: res.reason || '启动失败' });
     }
     return { ok: false, failures };
   }
 
   if (mode === 'subagent') {
-    let res = launchSubagent({
+    if (!preview) {
+      const occupied = occupyHostProbe(td, host, ticket.id, probeState);
+      if (!occupied.ok) {
+        const err = new Error(`subagent 模式启动失败：${occupied.reason}`);
+        err.code = 'BAD_DISPATCH';
+        if (explicitMode === 'subagent') throw err;
+        attempts.push({ host, reason: occupied.reason });
+        mode = 'headless';
+        modeReason = `subagent 半开探针不可用（${occupied.reason}），改用 headless`;
+      }
+    }
+    let res = mode === 'subagent' ? launchSubagent({
       host,
       hostCfg: cfg.hosts[host] || {},
       links: cfg.worktreeLinks || [],
@@ -464,11 +527,15 @@ function dispatchTicketInner(repo, td, opts = {}) {
       dryRun: noProcess,
       preview,
       model: modelSpec,
-    });
+    }) : { ok: false, reason: modeReason };
     if (res.ok) {
       subagent = res;
       modeReason = `原生子智能体：${selection.reason}`;
-    } else {
+    } else if (mode === 'subagent') {
+      if (!preview) {
+        releaseHalfOpenProbe(td, host, ticket.id);
+        probeState.hosts.delete(host);
+      }
       attempts.push({ host, reason: res.reason || '子智能体工作树创建失败' });
       if (explicitMode === 'subagent') {
         const err = new Error(`subagent 模式启动失败：${res.reason}`);
@@ -606,7 +673,7 @@ function dispatchTicketInner(repo, td, opts = {}) {
     ...(windowSpawn ? { window: { opened: windowSpawn.opened } } : {}),
   };
   if (!preview) {
-    if (host) claimHalfOpenProbe(td, host, ticket.id);
+    if (host) occupyHostProbe(td, host, ticket.id, probeState);
     if (headless) saveHeadlessLaunch(td, ticket.id, opts.codeRepo || repo, headless);
     saveTicketExecution(td, ticket.id, execution);
     recordTelemetry(td, {
@@ -893,7 +960,17 @@ export function relaunchTicket(repo, td, { ticketId, dryRun = false, mode = '', 
   const resumeSessionId = resume
     ? (loadLedger(td, ticketId).lastSessionId || loadLiveWorkers(td).workers?.[workerId]?.sessionId || '')
     : '';
+  const probeState = { ticketId, hosts: new Set() };
+  if (!dryRun) {
+    const occupied = occupyHostProbe(td, host, ticketId, probeState);
+    if (!occupied.ok) {
+      const err = new Error(`${resume ? 'wake' : 'relaunch'} blocked: ${occupied.reason}`);
+      err.code = 'BAD_DISPATCH';
+      throw err;
+    }
+  }
 
+  try {
   if (want === 'subagent') {
     const res = launchSubagent({
       host,
@@ -944,6 +1021,7 @@ export function relaunchTicket(repo, td, { ticketId, dryRun = false, mode = '', 
         next: res.next,
       },
       sessionTitle: { title: workerSessionTitle(t.assignment.sessionLabel, ticketId), via: 'pm', status: 'planned' },
+      ...(resume ? { degraded: true, degradeReason: 'subagent-resume-unsupported', resumed: false } : {}),
     };
   }
 
@@ -965,6 +1043,13 @@ export function relaunchTicket(repo, td, { ticketId, dryRun = false, mode = '', 
     resumeSessionId,
     resumeNote: note,
   });
+  if (!dryRun && !res.ok) {
+    releaseOccupiedProbes(td, ticketId, probeState);
+  }
+  const degraded = Boolean(resume) && (!resumeSessionId || !res.resumedSessionId);
+  const degradeReason = !resume ? ''
+    : !resumeSessionId ? 'missing-session'
+      : (res.resumeFallback || (res.resumedSessionId ? '' : 'resume-unavailable'));
   if (!dryRun && res.ok) {
     saveHeadlessLaunch(td, ticketId, codeRepo, res);
     saveTicketExecution(td, ticketId, {
@@ -986,7 +1071,19 @@ export function relaunchTicket(repo, td, { ticketId, dryRun = false, mode = '', 
       host,
       model: res.model || selected.id || '',
       resumed: Boolean(res.resumedSessionId),
+      degraded,
     });
   }
-  return { ...res, action: resume ? 'ticket.wake' : 'ticket.relaunch', mode: 'headless', host };
+  return {
+    ...res,
+    action: resume ? 'ticket.wake' : 'ticket.relaunch',
+    mode: 'headless',
+    host,
+    resumed: Boolean(res.resumedSessionId),
+    ...(degraded ? { degraded: true, degradeReason } : {}),
+  };
+  } catch (err) {
+    if (!dryRun) releaseOccupiedProbes(td, ticketId, probeState);
+    throw err;
+  }
 }

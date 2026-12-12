@@ -14,11 +14,9 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { parseWorkerStreamLine, updateLiveWorker } from './live-stream.mjs';
 import { loadTickets, reportTicket } from './router.mjs';
-import { isQuotaError } from './host-router.mjs';
+import { isPermissionError, isQuotaError } from './host-router.mjs';
 import { clipOneLine } from './writeback.mjs';
 import { updateLedger } from './handoff-ledger.mjs';
-import { recordHostFailure } from './circuit-breaker.mjs';
-import { recordTelemetry } from './telemetry.mjs';
 
 function findCommand(command) {
   const extensions = path.extname(command).match(/^\.(com|exe|bat|cmd)[. ]*$/iu)
@@ -60,7 +58,7 @@ function commandFor([command, ...args]) {
   };
 }
 
-function synthesizeWatchdogReport({ td, ticketId, host, code, tailText, lastError }) {
+export function synthesizeWatchdogReport({ td, ticketId, host, code, tailText, lastError }) {
   if (!td || !ticketId) return;
   try {
     if (!fs.existsSync(path.join(td, 'tickets.json'))) return;
@@ -72,14 +70,19 @@ function synthesizeWatchdogReport({ td, ticketId, host, code, tailText, lastErro
 
     const combined = `${lastError || ''}\n${tailText || ''}`;
     if (isQuotaError(combined)) {
-      if (host) {
-        recordHostFailure(td, host, { reason: clipOneLine(lastError || 'watchdog 429/403', 160) });
-        recordTelemetry(td, { event: 'cooldown_open', host, ticketId, reason: 'watchdog-quota' });
-      }
       reportTicket(td, {
         ticketId,
         kind: 'blocked',
-        conclusion: clipOneLine(`看门狗：宿主 ${host || '?'} 额度或鉴权异常退出 (403/rate-limit)`),
+        conclusion: clipOneLine(`看门狗：宿主 ${host || '?'} 额度或限流异常退出 (429/quota)`),
+        gap: clipOneLine(lastError || `exit=${code ?? 1}`),
+      });
+      return;
+    }
+    if (isPermissionError(combined)) {
+      reportTicket(td, {
+        ticketId,
+        kind: 'failed',
+        conclusion: clipOneLine(`看门狗：宿主 ${host || '?'} 权限或鉴权失败，未记额度熔断`),
         gap: clipOneLine(lastError || `exit=${code ?? 1}`),
       });
       return;
@@ -242,4 +245,4 @@ function runWorker({ argv, promptFile, log, td = '', ticketId = '', workerId = '
   }
 }
 
-runWorker(JSON.parse(process.argv[2]));
+if (process.argv[2]) runWorker(JSON.parse(process.argv[2]));

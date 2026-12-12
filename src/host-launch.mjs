@@ -391,11 +391,13 @@ export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLa
     tier: model?.tier || '',
     sessionTitle: title,
   };
-  const resumeCmd = resumeSessionId
+  const wantedResume = Boolean(resumeSessionId);
+  const resumeCmd = wantedResume
     ? buildResumeCommand(host, {
       sessionId: resumeSessionId, cwd: wt.cwd, prompt: pointer, model: modelId, effort: model?.effort || '',
     })
     : null;
+  const resumeDegraded = wantedResume && !resumeCmd;
   const modelVia = modelLaunchVia(command, model);
   const modelNotPassed = modelVia === 'none'
     ? modelNotPassedNote({ model: modelId, host, templateVia })
@@ -414,6 +416,7 @@ export function launchWorker({ host, hostCfg = {}, ticketId, workerId, sessionLa
     ...(wt.fallback ? { worktreeFallback: wt.fallback } : {}),
     ...(briefFile ? { briefFile } : {}),
     ...(resumeCmd ? { resumedSessionId: resumeSessionId } : {}),
+    ...(resumeDegraded ? { degraded: true, resumeDegraded: true, resumeFallback: 'unsupported-host' } : {}),
     model: modelId, modelLabel: model?.label || '', modelVia, modelProvider: model?.provider || '',
     /** 选中模型没能传给命令行时的说明（模板没有 {model}）；null 表示模型已传或本次没有选中模型 */
     modelNotPassed,
