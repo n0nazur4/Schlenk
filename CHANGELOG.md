@@ -1,5 +1,15 @@
 # 发布记录
 
+## Unreleased（main，尚未发版）
+
+- **安装别名统一**：`pm`/`schlenk`/`slk` 重复部署只保留一个 `pm` 技能入口，保留自定义技能目录（T-006）。
+- **测试隔离**：`npm test` 改由 `scripts/test-isolated.mjs` 运行，临时 HOME、离线 npm、8 种宿主 CLI 替身，覆盖 `skill/tests` 与 `services`；修复 Windows 下 `.locks` 目录创建竞态（T-008）。
+- **限流恢复**：429/额度与裸 401/403 权限故障分流，权限故障不熔断；半开探针按工单排他；交接账本兼容旧字段、唤醒缺会话时标记降级（T-009）。
+- **合入质量**：区分未配置、占位、异常与真实检查，`gate-unchecked` 不合入；记录重试与首次真实检查通过率，无有效样本时为 `null`（T-010）。
+- **模块范围**：`modules plan --paths/--read` 校验写集与读取入口并接入 Atlas；`--max-wip` 覆盖批量派工；fanout 分片与竞速分离，落选分支保留（T-011）。
+- **Windows**：支持仓库根目录短路径/别名检出并校验工作树位置（T-001）。
+- **文档**：重写首页 README，新增技术手册（`docs/README.md` 与 context/routing/parallel/recovery/quality 五篇）、安装指南与离线实战；`adapters/README.md` 补齐 antigravity。
+
 ## 0.5.1 — 已有项目双 CLI 非破坏升级
 
 - **`project-upgrade`**：把 legacy `.team/tools/team.mjs` 保存为 `team.legacy.mjs`（保留 D-024/D-025），安装按命令族桥接的入口；PM 族（`rules`/`ticket`/`modules`…）走 Schlenk，legacy 族（`task`/`bulletin`/`link`…）走旧 CLI。

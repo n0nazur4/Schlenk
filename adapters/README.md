@@ -8,6 +8,7 @@
 | cursor | `--host cursor --repo <仓>` / `--skill pm` | `~/.cursor/skills/pm` |
 | codex | `--host codex --repo <仓>` / `--skill pm` | `~/.codex/skills/pm` |
 | claude-code | `--host claude-code --repo <仓>`（写 `CLAUDE.md`）/ `--skill pm` | `~/.claude/skills/pm` |
+| antigravity | `--host antigravity --repo <仓>` / `--skill pm` | `~/.agents/skills/pm` |
 | zcode | `--host zcode --repo <仓>` / `--skill pm` | `~/.zcode/skills/pm` |
 | dsh | `--host dsh --repo <仓>` / `--skill pm` | `~/.dsh/skills/pm` |
 

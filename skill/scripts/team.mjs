@@ -139,7 +139,7 @@ function refreshSessions(td) {
 }
 
 function usage() {
-  console.log(`team <command>
+  console.log(`slk <command>    (兼容入口：schlenk / team)
   init [--force]
   rules [--json]        # PM interaction rules as JSON (no project required)
   status [--brief] [--json]
