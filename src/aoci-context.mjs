@@ -24,9 +24,12 @@ export function deliverableReadPath(value) {
 }
 
 export function regularFile(root, rel) {
+  const repoRelative = repoPath(rel);
+  if (!repoRelative) return null;
   try {
-    const parts = rel.split('/');
-    let target = root;
+    // The supplied root may use an 8.3 alias on Windows. Resolve it before checking descendants.
+    const parts = repoRelative.split('/');
+    let target = fs.realpathSync.native(root);
     for (const [i, part] of parts.entries()) {
       target = path.join(target, part);
       const stat = fs.lstatSync(target);

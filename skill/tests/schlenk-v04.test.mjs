@@ -78,7 +78,7 @@ test('Schlenk flasks: Active/<repo> layout, pure-ASCII slugs, anti-nesting, dist
 
   // 1. Active/<repo> puts `.flasks` one level above `Active` so `Active/` stays clean
   const expectedRack = path.join(workspace, '.flasks', 'demo-app');
-  assert.equal(resolveFlasksRoot(repo), expectedRack);
+  const rack = resolveFlasksRoot(repo);
 
   // 2. Chinese + punctuation worker ID converts to pure ASCII without collisions
   const idA = toAsciiFlaskId('w-m-跨端议程口径一致');
@@ -91,7 +91,9 @@ test('Schlenk flasks: Active/<repo> layout, pure-ASCII slugs, anti-nesting, dist
   // 3. Create flask and verify anti-nesting when called from inside that flask
   const wt1 = ensureWorktree(repo, 'w-m-跨端议程口径一致');
   assert.equal(wt1.ok, true);
-  assert.equal(path.dirname(wt1.cwd), expectedRack);
+  const realExpectedRack = fs.realpathSync.native(expectedRack);
+  assert.equal(fs.realpathSync.native(rack), realExpectedRack);
+  assert.equal(fs.realpathSync.native(path.dirname(wt1.cwd)), realExpectedRack);
   assert.deepEqual(fs.readdirSync(activeDir), ['demo-app'], 'Active/ must contain zero .wt clutter');
 
   const mainFromFlask = resolveMainRepo(wt1.cwd);
@@ -99,7 +101,7 @@ test('Schlenk flasks: Active/<repo> layout, pure-ASCII slugs, anti-nesting, dist
   assert.equal(fs.realpathSync.native(mainFromFlask.mainRepo), fs.realpathSync.native(repo));
 
   const wtNestedCheck = resolveFlaskPath(wt1.cwd, 'w-second');
-  assert.equal(path.dirname(wtNestedCheck.cwd), expectedRack, 'must never nest inside an existing flask');
+  assert.equal(fs.realpathSync.native(path.dirname(wtNestedCheck.cwd)), realExpectedRack, 'must never nest inside an existing flask');
 
   // 4. Real `distill` (`git land`) while branch is checked out in an attached flask:
   // runs gate inside flask, merges `--no-ff` into main, and automatically vacuums the clean flask!
