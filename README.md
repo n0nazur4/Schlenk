@@ -1,6 +1,6 @@
 <h1 align="center">Schlenk</h1>
 
-<p align="center"><strong>让多个 AI 编程助手在同一个 Git 项目里分工，换工具也能接着做。</strong></p>
+<p align="center"><strong>跨编程工具的多 Agent 协作与任务管理</strong></p>
 
 <p align="center">
   <a href="https://github.com/n0nazur4/Schlenk/actions/workflows/test.yml"><img alt="Windows 测试" src="https://github.com/n0nazur4/Schlenk/actions/workflows/test.yml/badge.svg?branch=main"></a>
@@ -9,128 +9,95 @@
 </p>
 
 <p align="center">
-  <a href="#协作示例">协作示例</a> ·
+  <a href="#项目概览">项目概览</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#架构原理">架构原理</a> ·
   <a href="#技术栈">技术栈</a> ·
-  <a href="docs/walkthrough.md">命令行实战</a> ·
   <a href="#开发与反馈">开发与反馈</a>
 </p>
 
-Schlenk 是协调 Codex、Cursor、Claude Code 等编程助手的本地 CLI 和 `pm` 技能。你在主会话里确定目标和验收标准，各个助手在独立的 Git 工作树中实现。进度保存在项目里，换个会话也能查到谁在做什么、哪些结果等你验收。
+## 项目概览
 
-## 协作示例
+**Schlenk 让 Codex、Cursor、Claude Code 等编程助手在一个 Git 仓库里协作。** 你只需在主会话里说明目标和验收标准。Schlenk 用工单记录分工，用独立工作树隔离改动，并在合入前运行项目检查。
 
-订单页有 10 条记录，筛选后只剩 2 条。导出文件应当只有这 2 条，字段里的逗号、引号和换行也要保留。管理员先约定页面把筛选后的订单传给 `toCsv(rows)`，再拆成两张工单。
+![主会话向 Schlenk 提交计划，Schlenk 把工单派给执行会话。执行者回报结果，主会话验收。任务记录保存在 .team，代码改动保存在 Git 工作树。](docs/assets/schlenk-architecture.svg)
 
-![订单导出的两张工单从同一基线出发，分别在独立工作树开发。管理员按工单验收，运行项目检查，逐项合入本地 main。](docs/assets/order-workflow.svg)
+- **并行开发**。把能独立交付的模块交给不同助手，明确每个助手可以改哪些文件。
+- **中途接手**。遇到限流或更换工具时，通过原工单找回工作目录、进度和待办。
+- **逐项验收**。逐个核对交付证据，检查通过后合入本地分支。
 
-| 工单 | 允许修改的文件 | 验收证据 |
-| --- | --- | --- |
-| `csv` · 编码 | `src/csv.mjs`、`test/csv.test.mjs` | 导出的特殊字符能原样读回 |
-| `orders` · 页面 | `src/orders.mjs`、`test/orders.test.mjs` | 导出结果跟随筛选条件，空列表禁用按钮 |
-
-如果负责编码的工具遇到限流，管理员可以改派原工单，页面任务继续。两个模块都合入后，再下载一次文件，核对导出的订单编号。即使编码和页面测试都通过了，页面也可能把全部 10 条记录传给编码器。
-
-[跟着示例走一遍，从预演到本地合入 →](docs/walkthrough.md)
+如果几个任务都要改同一个函数，先串行处理通常更省事。
 
 ## 快速开始
 
-准备好 **Node.js 20+、npm 和 Git**。以下以 PowerShell 和 Codex 为例。只想试试任务拆分和派工预演，可以先跳过技能安装，直接看[无需模型的命令行练习](docs/walkthrough.md)。
+### 1. 安装 Schlenk
 
-### 1. 安装命令行和技能
+需要 **Node.js 20+、npm 和 Git**。以下以 PowerShell 和已登录的 Codex 为例。
 
 ```powershell
 git clone https://github.com/n0nazur4/Schlenk.git
 cd Schlenk
 npm install --global .
 node adapters/_install.mjs --host codex --skill pm
+slk --help
 ```
 
-安装后可以运行 `slk` 或 `schlenk`。最后一行把技能链接到本地源码，请保留这个目录。
+看到命令列表后，保留这个源码目录，`pm` 技能会链接到这里。使用 Cursor、Claude Code、Antigravity、Zcode、DSH 或发行包时，请看[安装指南](docs/installation.md)。
 
-<details>
-<summary><strong>其他编程工具</strong> · Cursor、Claude Code、Antigravity、Zcode、DSH</summary>
+### 2. 在自己的项目里调用 `pm`
 
-把安装命令中的 `codex` 替换为对应的 `--host` 值。运行 `npm run install:pm` 可一次为所有支持的工具创建技能链接。
+切换到**你要开发的 Git 仓库**，新开一个 Codex 会话，输入下面的请求。支持斜杠命令的工具可用 `/pm`。
 
-| 工具 | `--host` | 技能目录 |
-| --- | --- | --- |
-| [Codex](adapters/codex/README.md) | `codex` | `~/.codex/skills/pm` |
-| [Cursor](adapters/cursor/README.md) | `cursor` | `~/.cursor/skills/pm` |
-| [Claude Code](adapters/claude-code/README.md) | `claude-code` | `~/.claude/skills/pm` |
-| [Antigravity](adapters/antigravity/README.md) | `antigravity` | `~/.agents/skills/pm` |
-| [Zcode](adapters/zcode/README.md) | `zcode` | `~/.zcode/skills/pm` |
-| [DSH](adapters/dsh/README.md) | `dsh` | `~/.dsh/skills/pm` |
+> `$pm` 梳理这个项目的模块和测试入口，找出两个可以独立推进的改进。列出每项会改哪些文件、如何验收，等我确认后再派工。
 
-技能让主会话知道如何管理任务。要在后台执行任务，还需安装相应工具、完成登录并[配置执行环境](docs/worker-validation.md)。
+你应该先收到分工计划。若准备实际派工，请先[配置执行工具与模型](docs/worker-validation.md)。真实派工可能消耗模型额度。
 
-</details>
+### 3. 查看任务进度
 
-<details>
-<summary><strong>从 GitHub Releases 安装</strong> · 校验发行包</summary>
-
-在 [Releases](https://github.com/n0nazur4/Schlenk/releases) 下载同一版本的压缩包和 `SHA256SUMS.txt`。以下以 `v0.5.1` 为例，在下载目录核对两处 SHA-256 值。
+在已初始化的项目目录运行以下命令。
 
 ```powershell
-Get-FileHash .\schlenk-0.5.1.tgz -Algorithm SHA256
-Get-Content .\SHA256SUMS.txt
+slk modules list     # 模块和依赖
+slk status --brief   # 进度与阻塞
+slk inbox peek       # 等待处理的回报
 ```
 
-确认一致后安装。
-
-```powershell
-npm install --global .\schlenk-0.5.1.tgz
-node "$(npm root -g)/schlenk/adapters/_install.mjs" --host codex --skill pm
-```
-
-本文示例以 `main` 为准。`v0.5.1` 发布后，主分支更新了模块读写范围、限流处理和合入检查。要使用这些改动，请按上方的源码安装步骤操作。
-
-</details>
-
-### 2. 在目标仓库打开会话
-
-进入你要开发的 Git 仓库，在 Codex 里调用 `$pm`。支持斜杠命令的工具可用 `/pm`。第一次使用时，可以先让它只做规划。
-
-> `$pm` 看一下这个仓库的结构和测试入口。把订单导出拆成可以独立推进的任务，列出每项能改的文件、依赖和验收办法。等我确认后再派工。
-
-### 3. 查看进度
-
-在已初始化的目标仓库里运行以下命令。它们分别显示任务摘要、待处理的回报和关联工作树。
-
-```powershell
-slk status --brief
-slk inbox peek
-slk flasks list
-```
+**想先离线试用？** [命令行实战](docs/walkthrough.md) 用一个 CSV 导出需求演示如何拆分两张工单、预演派工并检查工作包。预演无需模型。
 
 ## 架构原理
 
-Schlenk 把协作过程分成三部分。**主会话做决策，执行会话改代码，项目目录保存协作记录。** 同一个项目可以更换编程工具，接手者通过工单找到交付物和上下文。
+### 谁决定任务怎么做
 
-| 阶段 | 关键机制 | 如何检查 |
+主会话负责拆分目标和验收。Schlenk 根据依赖关系、可写路径和工具能力安排执行顺序。执行会话拿到工单后，在自己的工作树里修改代码、运行测试、提交证据。
+
+### 换工具后如何继续
+
+目标仓库的 `.team/` 保存工单、决策和执行记录，Git 保存分支与提交。接手时可以用 `slk flasks list` 定位工作树，用 `slk siphon` 生成主会话交接材料。
+
+### 什么算完成
+
+| 信号 | 谁负责 | 含义 |
 | --- | --- | --- |
-| 规划 | 模块声明依赖、可写路径和阅读入口。存在 Atlas 索引时，工作包可补充相关文件的职责、接口和约束。 | `slk modules list` |
-| 派工 | 自动选择工具时参考能力、额度和历史表现。依赖未完成的模块等待下一次派工。 | `slk hosts` |
-| 执行 | 独立 Git 工作树分开保存改动。遇到限流时，路由可以暂时避开受影响的工具。 | `slk cooldowns list` |
-| 验收 | 助手报告 `ready`，管理员核对证据并记录 `reached` 或 `gap`。达到标准后，合入命令再运行项目检查。 | `slk telemetry --json` |
+| `ready` | 执行者 | 已交付，等待核对 |
+| `reached` | 管理员 | 验收达标，可以请求合入 |
+| `merged: true` | Git | 已合入本地分支，远端推送另行执行 |
 
 > [!NOTE]
-> `.team/` 可能包含任务描述、本机路径和运行日志，提交前请检查范围。工作树隔离的是文件改动，助手仍拥有本机授予的权限。合入本地分支和推送远端是两个独立操作。
+> 工作树隔离文件改动，助手仍拥有本机授予的权限。`.team/` 可能包含私有任务、路径与日志，公开仓库前请检查提交范围。
 
-[架构与数据流](docs/architecture.md) · [跨工具交接](docs/engagement.md) · [执行环境与并发](docs/worker-validation.md)
+[查看架构时序图和状态文件](docs/architecture.md) · [跨工具交接流程](docs/engagement.md)
 
 ## 技术栈
 
-| 层次 | 技术 | 源码入口 |
-| --- | --- | --- |
-| 命令行 | Node.js 20+、JavaScript ES Modules | [命令入口](bin/schlenk.mjs) · [参数与子命令](skill/scripts/team.mjs) |
-| 任务编排 | 模块依赖图、工单、执行工具选择 | [编排](src/orchestrator.mjs) · [路由](src/host-router.mjs) · [派工](src/ticket-dispatch.mjs) |
-| 状态存储 | 本地 JSON、JSONL、跨进程文件锁 | [项目记录](src/pm-files.mjs) · [文件锁](src/store-lock.mjs) · [事件统计](src/telemetry.mjs) |
-| 版本控制 | Git 分支、worktree、合入前检查 | [工作树](src/flasks.mjs) · [检查队列](src/gate.mjs) · [合入](src/git-maint.mjs) |
-| 测试与持续集成 | `node:test`、GitHub Actions、Windows | [隔离测试](scripts/test-isolated.mjs) · [工作流](.github/workflows/test.yml) |
+核心 CLI 使用 Node.js 内置模块，无第三方 npm 运行时依赖，无需单独部署数据库。
 
-核心 CLI 没有第三方 npm 运行时依赖，无需单独部署数据库。使用 [Spectretta](https://github.com/n0nazur4/Spectretta) 的用户可通过兼容入口 [bin/team.mjs](bin/team.mjs) 和 `status --json` 查看进度。
+| 层次 | 实现与源码入口 |
+| --- | --- |
+| 命令行 | Node.js 20+、JavaScript ES Modules<br>[命令入口](bin/schlenk.mjs) · [参数与子命令](skill/scripts/team.mjs) |
+| 任务编排 | 模块依赖图、工单、执行工具选择<br>[编排](src/orchestrator.mjs) · [路由](src/host-router.mjs) · [派工](src/ticket-dispatch.mjs) |
+| 状态存储 | 本地 JSON、JSONL、跨进程文件锁<br>[项目记录](src/pm-files.mjs) · [文件锁](src/store-lock.mjs) · [事件统计](src/telemetry.mjs) |
+| 版本控制 | Git 分支、worktree、合入前检查<br>[工作树](src/flasks.mjs) · [检查队列](src/gate.mjs) · [合入](src/git-maint.mjs) |
+| 测试 | `node:test`、GitHub Actions、Windows<br>[隔离测试](scripts/test-isolated.mjs) · [工作流](.github/workflows/test.yml) |
 
 ## 开发与反馈
 
