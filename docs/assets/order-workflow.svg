@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="294" viewBox="0 0 960 294" role="img" aria-labelledby="title desc">
+  <title id="title">订单导出的两条开发分支</title>
+  <desc id="desc">从本地 main 分出 csv 和 orders 两条工作线。各自在独立工作树中开发并接受检查，先合入编码，再合入页面，最后验证筛选结果。</desc>
+  <style>
+    svg { --bg:#f6f8fa; --ink:#202b39; --muted:#506175; --rule:#d6dee6; --green:#13705b; --blue:#0969da; --violet:#8250df }
+    @media (prefers-color-scheme:dark) {
+      svg { --bg:#151b23; --ink:#f0f4fa; --muted:#abbacb; --rule:#364250; --green:#5dd7b1; --blue:#75baff; --violet:#c7a4ff }
+    }
+    text { font: 600 21px "Segoe UI","Microsoft YaHei",sans-serif; text-anchor:middle; fill:var(--ink) }
+    .mono { font:600 19px Consolas,monospace; fill:var(--muted) }
+    .note { font: 17px "Segoe UI","Microsoft YaHei",sans-serif; fill:var(--muted) }
+    .wire { fill:none; stroke:currentColor; stroke-linecap:round; stroke-linejoin:round; stroke-width:4 }
+    .dot { stroke:currentColor; stroke-width:4; fill:var(--bg) }
+    .main { color:var(--green) } .csv { color:var(--blue) } .orders { color:var(--violet) }
+    .label { fill:currentColor }
+  </style>
+  <rect width="960" height="294" rx="14" fill="var(--bg)"/>
+  <path d="M210 28V266 M710 28V266" stroke="var(--rule)" stroke-dasharray="4 6"/>
+  <g class="main">
+    <path class="wire" d="M40 147H918m-12 -10 12 10-12 10"/>
+    <text x="117" y="111">确定接口</text>
+    <text x="117" y="191" class="mono">toCsv(rows)</text>
+    <text x="470" y="134" class="mono label">main</text>
+    <text x="826" y="111">本地合入</text>
+    <text x="834" y="213" class="note">核对筛选结果</text>
+  </g>
+  <g class="csv">
+    <path class="wire" d="M117 147C202 147 202 72 275 72H625C702 72 718 147 777 147"/>
+    <circle class="dot" cx="315" cy="72" r="8"/>
+    <circle class="dot" cx="476" cy="72" r="8"/>
+    <circle class="dot" cx="625" cy="72" r="8"/>
+    <text x="315" y="50" class="mono label">csv</text>
+    <text x="476" y="50">编码与测试</text>
+    <text x="625" y="50">验收与检查</text>
+    <circle class="dot" cx="777" cy="147" r="9"/>
+  </g>
+  <g class="orders">
+    <path class="wire" d="M117 147C202 147 202 222 275 222H625C754 222 788 147 866 147"/>
+    <circle class="dot" cx="315" cy="222" r="8"/>
+    <circle class="dot" cx="476" cy="222" r="8"/>
+    <circle class="dot" cx="625" cy="222" r="8"/>
+    <text x="315" y="262" class="mono label">orders</text>
+    <text x="476" y="262">页面与测试</text>
+    <text x="625" y="262">验收与检查</text>
+    <circle class="dot" cx="866" cy="147" r="9"/>
+  </g>
+  <circle class="dot main" cx="117" cy="147" r="10"/>
+</svg>
