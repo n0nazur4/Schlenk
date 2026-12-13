@@ -1,3 +1,4 @@
+import { dotChoice, dotPlan, registerDot, denyOtherLaunch } from './dot-dispatch.mjs';
 /**
  * Router one-shot dispatch: create Ticket → assign Worker → materialize named
  * session pack → execute in the selected mode.
@@ -308,7 +309,10 @@ function dispatchTicketCore(repo, td, opts = {}, probeState = { ticketId: '', ho
   const canBackground = (id, hostCfg) => hasHeadlessCommand(id, hostCfg, modelId ? findHostModel(hostCfg, modelId) : null);
 
   let selection;
-  if (windowRequested) {
+  if (opts.dotMode && requested !== 'dot') throw new Error('--dot-mode 需要指定 --host dot');
+  if (requested === 'dot') {
+    selection = dotChoice(repo, opts, noProcess);
+  } else if (windowRequested) {
     const spawnHost = ['cursor', 'dsh', 'both'].includes(requested) ? requested : 'dsh';
     selection = {
       mode: 'manual',
@@ -644,7 +648,13 @@ function dispatchTicketCore(repo, td, opts = {}, probeState = { ticketId: '', ho
     });
   }
 
-  let briefFile = headless?.briefFile || subagent?.briefFile;
+  let dot = null, dotPack = null;
+  if (mode === 'dot') {
+    dotPack = launchSubagent({ host, ticketId: ticket.id, workerId, sessionLabel, promptFile, brief,
+      td, codeRepo: opts.codeRepo || repo, teamCli, dryRun: noProcess, preview, model: finalModel, links: cfg.worktreeLinks || [] });
+    dot = dotPlan(dotPack, selection.dotMode, noProcess);
+  }
+  let briefFile = dotPack?.briefFile || headless?.briefFile || subagent?.briefFile;
   if (!briefFile) {
     briefFile = preview
       ? workerBriefPath(td, assigned)
@@ -663,7 +673,8 @@ function dispatchTicketCore(repo, td, opts = {}, probeState = { ticketId: '', ho
     reason: modeReason,
     promptFile,
     briefFile,
-    cwd: subagent?.cwd || headless?.cwd || repo,
+    cwd: dotPack?.cwd || subagent?.cwd || headless?.cwd || repo,
+    ...(dot ? { dot } : {}),
     codeRepo: opts.codeRepo || repo,
     model: finalModel.id || '',
     ...(finalModel.id ? { modelLabel: finalModel.label || '', modelTier: finalModel.tier || '', modelProvider: finalModel.provider || '' } : {}),
@@ -698,7 +709,9 @@ function dispatchTicketCore(repo, td, opts = {}, probeState = { ticketId: '', ho
     ? `注意：${modelNotPassed.note}`
     : '';
   let humanNext;
-  if (subagent?.ok) {
+  if (dot) {
+    humanNext = registerDot(repo, ticket.id, teamCli, dot);
+  } else if (subagent?.ok) {
     humanNext = `${ticketLabel}已备好 ${host} 原生子智能体工作包，Router 用 subagent 按 ${subagent.promptFile} 启动，无需开窗或人工粘贴。`;
   } else if (headless?.ok) {
     const start = preview ? '已预演后台派工' : '已提交后台启动';
@@ -764,6 +777,7 @@ function dispatchTicketCore(repo, td, opts = {}, probeState = { ticketId: '', ho
     host,
     mode,
     modeReason,
+    ...(dot ? { dot } : {}),
     modeSkipped: selection.skipped || [],
     routerHost: selection.routerHost || '',
     routing,
@@ -894,6 +908,7 @@ function workerWriteSet(td, ticket) {
 export function rerouteTicket(repo, td, { ticketId, exclude = [], dryRun = false, spawn = false, quota, mode = '', routerHost = '', launch, model = '' } = {}) {
   const store = loadTickets(td);
   const t = store.tickets.find((x) => x.id === ticketId);
+  denyOtherLaunch(t);
   if (!t) {
     const err = new Error(`ticket not found: ${ticketId}`);
     err.code = 'BAD_TICKET';
@@ -931,6 +946,7 @@ export function rerouteTicket(repo, td, { ticketId, exclude = [], dryRun = false
 export function relaunchTicket(repo, td, { ticketId, dryRun = false, mode = '', routerHost = '', model = '', resume = false, note = '' } = {}) {
   const store = loadTickets(td);
   const t = store.tickets.find((x) => x.id === ticketId);
+  denyOtherLaunch(t);
   if (!t || !t.assignment) {
     const err = new Error(`ticket not assigned: ${ticketId}`);
     err.code = 'BAD_TICKET';

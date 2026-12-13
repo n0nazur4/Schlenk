@@ -67,6 +67,13 @@ export function buildStatusBrief(snapshot, tickets) {
   return {
     schemaVersion: 1,
     project: snapshot.repo.name,
+    ...(tickets.some(t => t.execution?.dot) ? {
+      dot: tickets.filter(t => t.execution?.dot).slice(-20).map(t => ({
+        ticketId: t.id, jobId: t.execution.dot.jobId, status: t.status,
+        state: t.execution.dot.state, step: t.execution.dot.step || null,
+        note: t.reports?.at(-1)?.conclusion,
+      })),
+    } : {}),
     goal,
     progress,
     attention,

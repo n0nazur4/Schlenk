@@ -162,6 +162,7 @@ function usage() {
   add --id <id> --title <t> --role L2_workstream|L3_executor --parent <id> [--write a,b]
   engage new|out|deliver|in|list|start|returned
   ticket create|list|assign|report|ask-sponsor|dispatch [--tier light|standard|deep] [--model <id>] [--dry-run]
+  ticket dispatch / modules dispatch --host dot [--dot-mode standard|fast|persistent|fast-persistent]
   ticket dispatch --title "..." [--goal "..."] [--mode auto|subagent|headless|manual] [--model <id>]
                             # 默认 auto：原生子智能体 → 后台 CLI → 人工兜底；默认不开窗
                             # --model 显式指定 hosts.json 里的模型 id（优先于 --tier），只在提供该模型的宿主里选
@@ -309,6 +310,7 @@ function cmdTicket(repo, args) {
     // Router one-shot: create + assign + materialize named Worker + handoff.
     const paths = (argVal(args, '--paths') || '').split(',').map((s) => s.trim()).filter(Boolean);
     const proof = dispatchTicket(repo, td, {
+      dotMode: argVal(args, '--dot-mode') || '',
       title: argVal(args, '--title'),
       goal: argVal(args, '--goal') || '',
       worker: argVal(args, '--worker') || undefined,
@@ -382,6 +384,11 @@ function cmdTicket(repo, args) {
   }
   if (sub === 'report') {
     const result = reportTicket(td, {
+      dotEvent: args.includes('--dot-job') ? {
+        id: argVal(args, '--dot-job'), seq: Number(argVal(args, '--dot-seq')),
+        worker: argVal(args, '--dot-worker'), assigned: argVal(args, '--dot-assigned'),
+        state: argVal(args, '--dot-state'), step: argVal(args, '--dot-step') || null,
+      } : undefined,
       ticketId: argVal(args, '--id'),
       kind: argVal(args, '--kind'),
       summary: argVal(args, '--summary') || '',
@@ -408,7 +415,7 @@ function cmdTicket(repo, args) {
     // 额度失败（403 / 额度不足 / rate limit）：自动改派到下一个可用宿主
     const kind = argVal(args, '--kind') || '';
     const text = `${argVal(args, '--gap') || ''} ${argVal(args, '--conclusion') || ''} ${argVal(args, '--summary') || ''}`;
-    if (kind !== 'ready' && isQuotaError(text) && !args.includes('--no-reroute')) {
+    if (!result.ticket.execution?.dot && kind !== 'ready' && isQuotaError(text) && !args.includes('--no-reroute')) {
       try {
         const proof = rerouteTicket(repo, td, {
           ticketId: argVal(args, '--id'),
@@ -947,6 +954,7 @@ function cmdModules(repo, args) {
   if (sub === 'dispatch') {
     const td = teamDir(repo);
     const out = dispatchModules(repo, td, {
+      dotMode: argVal(args, '--dot-mode') || '',
       host: argVal(args, '--host') || 'generic',
       routerHost: argVal(args, '--router-host') || undefined,
       mode: argVal(args, '--mode') || '',

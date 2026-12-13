@@ -1,3 +1,4 @@
+import { applyDotReport } from './dot-dispatch.mjs';
 /**
  * Universal Router — minimal Ticket model (host-agnostic).
  *
@@ -214,6 +215,7 @@ const MAX_REPORTS = 8;
  * Sponsor interrupts are only plan-confirm, over-line decisions, and accept gaps.
  */
 export function reportTicket(td, {
+  dotEvent,
   ticketId,
   kind: rawKind,
   summary,
@@ -252,6 +254,7 @@ export function reportTicket(td, {
   const result = withStoreLock(td, 'tickets', () => {
     const store = loadTickets(td);
     const t = findTicket(store, ticketId);
+    if (applyDotReport(t, dotEvent, kind)) return { ticket: t, duplicate: true, sponsorInterrupt: false };
     const entry = {
       kind,
       stage: oneStage,
@@ -281,6 +284,7 @@ export function reportTicket(td, {
     return { ticket: t, report: entry, sponsorInterrupt: false };
   });
 
+  if (result.duplicate) return result;
   if (['ready', 'blocked', 'failed', 'done', 'dropped'].includes(kind)) {
     enqueueCallback(td, {
       ticketId: result.ticket.id,

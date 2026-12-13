@@ -379,6 +379,7 @@ export function dispatchModules(repo, td, opts = {}) {
       continue;
     }
     const proof = dispatchTicket(repo, td, {
+      dotMode: opts.dotMode,
       title: mod.title,
       goal: clipOneLine(mod.deliverable || charter.goal, 200),
       paths: mod.paths || [],
@@ -414,6 +415,7 @@ export function dispatchModules(repo, td, opts = {}) {
       promptFile: proof.worker.promptFile,
       briefFile: proof.worker.briefFile,
       humanNext: proof.humanNext,
+      ...(proof.dot ? { dot: proof.dot } : {}),
       host: proof.host,
       mode: proof.mode,
       model: proof.model?.id || '',
