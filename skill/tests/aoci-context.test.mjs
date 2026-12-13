@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { deliverableReadPath, readAociCodeContext } from '../../src/aoci-context.mjs';
+import { deliverableReadPath, readAociCodeContext, regularFile } from '../../src/aoci-context.mjs';
 
 const manifest = [
   '#AOCI-ROOT-MANIFEST: 1',
@@ -30,6 +30,23 @@ function fixture(t) {
   write('aoci.txt', manifest.join('\r\n'));
   return { root, write };
 }
+
+test('regularFile accepts a checkout reached through an alias and rejects links and traversal beneath it', (t) => {
+  const { root, write } = fixture(t);
+  const parent = path.dirname(root);
+  const alias = path.join(parent, 'root-alias');
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  write('src/real.js');
+  fs.symlinkSync(root, alias, linkType);
+  fs.symlinkSync(path.join(root, 'src'), path.join(root, 'linked'), linkType);
+  fs.writeFileSync(path.join(parent, 'outside.js'), 'outside');
+
+  assert.equal(regularFile(alias, 'src/real.js'), path.join(root, 'src', 'real.js'));
+  assert.equal(regularFile(alias, 'linked/real.js'), null);
+  assert.equal(regularFile(alias, '../outside.js'), null);
+  assert.equal(regularFile(alias, 'src/../src/real.js'), null);
+  assert.equal(regularFile(alias, 'src'), null);
+});
 
 test('AOCI contexts use actual FRAS rows and include only declared scope and one-hop dependencies', (t) => {
   const { root, write } = fixture(t);
